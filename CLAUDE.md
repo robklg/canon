@@ -88,7 +88,7 @@ surface-level conventions for commands whose depth lives elsewhere.
 |---|---|
 | What `core/` may and may not hold, and why each spine member earns its place | `src/core/CLAUDE.md` |
 | The generate/apply workflow, the manifest format and version gate, the comment sections and their split parser contract, apply's non-transactional recovery model | `src/archive/CLAUDE.md` |
-| The observe/reconcile/persist stages, the outcome/DB-action table, the mount-stability deletion-detection guard | `src/scan/CLAUDE.md` |
+| Scan's requirements, architecture decisions and open design decisions | `src/scan/CLAUDE.md` |
 | The trail's timeline merge, the two-claims placement law, the composition card, both op families | `src/trail/CLAUDE.md` — the fate-vocabulary law and the extraction *round-trip* law live in `src/core/CLAUDE.md`, which core consumes independently of trail; the extraction ledger's **row-claim** laws are below, under Extraction ledger conventions, being cross-cutting |
 | The sweep's lens separation law, the disjointness invariant, the floor two-walk merge | `src/sweep/CLAUDE.md` |
 | Survey's two modes, the detail views, the asymmetric-visibility designed deviation, the in-memory object index | `src/survey/CLAUDE.md` |

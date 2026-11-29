@@ -105,8 +105,8 @@ const CEILINGS: &[Ceiling] = &[
     },
     Ceiling {
         path: "src/scan/CLAUDE.md",
-        words: 4444,
-        verifiers: 1,
+        words: 2281,
+        verifiers: 0,
     },
     Ceiling {
         path: "src/story/CLAUDE.md",
