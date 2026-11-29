@@ -60,7 +60,7 @@ cargo fmt            # Format code
 | CANON-14 | The summary that a command prints shall be the summary that its decision stores. |
 | CANON-15 | The receipts on disk are the record. Canon shall be able to rebuild what the index holds about past transfers from the receipts. |
 | CANON-16 | If a configuration value names a ledger root that is missing, suspended or not an archive root, then Canon shall use the default ledger root and shall not fail. |
-| CANON-17 | When a command ends, its decision shall reference a receipt only if the receipt is on disk. Where a decision references none, or still has the status `started`, Canon shall state that no receipt was recorded, and shall state no cause that the decision does not hold. |
+| CANON-17 | When a command ends, its decision shall reference a receipt only if the receipt is on disk. When Canon shows a decision that has no receipt on disk, it shall say so. It shall give a reason for the missing receipt only where the decision itself records that reason, such as `--no-receipt` in its command line. It shall not infer a reason. |
 
 ### Interface
 
