@@ -126,18 +126,3 @@ These requirements are not in force. The design shall not preclude them.
 | D6 | An inode number is a hint for candidate selection, never an identity. A device id is evidence that the volume is mounted. | Neither is stable across remounts. |
 | D7 | A single-file scan uses the same classification functions as the walk. | A named file gets the same classification as in a walk. |
 | D8 | Input validation precedes the decision record (fail-fast). | A decision exists only for a run that passed validation. |
-
-## Open design decisions
-
-- How scan establishes that the storage at the path of a root is the storage that the root was
-  scanned on, given that a device id can change when the same storage is mounted again, and
-  whether the check is a setting per root. SCAN-7 and SCAN-10 stay in force.
-- Where the receipt of a deletion goes when the root's directory does not exist or cannot be
-  written. SCAN-12 and SCAN-C1 stay in force.
-- What scan does when `--missing` names a path that exists. SCAN-10 and SCAN-13 stay in force.
-- Whether scan exits with a non-zero status when it skipped a target (SCAN-22) or when
-  `--verify` could not read a file (SCAN-6). SCAN-6, SCAN-15 and SCAN-22 stay in force.
-- What scan does when the database fails on the write for one entry: end the run, or skip the
-  entry and continue. SCAN-6 and SCAN-20 stay in force.
-- Whether a deletion and its receipt must survive a kill of the run together. SCAN-12 and
-  SCAN-Q6 stay in force.

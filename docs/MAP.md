@@ -165,11 +165,20 @@ vision: the universe is resolved. An opportunity is a user need with no known ad
 | P5 | The user cannot change the arrangement of archived content | R5, J4 | None. Done once manually |
 | P6 | The user cannot see progress on the whole universe | L3, O4 | Coverage and the list of retired roots show part of it |
 
-Open design decision:
+Open design decisions. Each is a question about what Canon ought to do that no requirement
+settles. The requirements in force stay in force until the product owner decides. The last
+column names rows of this map.
 
-| # | Decision | Related user tasks |
+| # | Decision | User tasks on this map |
 |---|---|---|
 | P4 | Whether Canon performs deletions or only observes them | T4, X7 |
+| DD1 | How scan establishes that the storage at the path of a root is the storage that the root was scanned on, and whether that check is a setting per root | G2, T4 |
+| DD2 | Where the receipt of a deletion goes when the directory of the root does not exist or cannot be written | T4 |
+| DD3 | What scan does when `--missing` names a path that exists | T4 |
+| DD4 | Whether scan exits with a non-zero status when it skipped a target, or when the fixity check could not read a file | G2, K1 |
+| DD5 | What scan does when the database fails on the write for one entry: end the run, or skip the entry and continue | G2 |
+| DD6 | Whether a deletion and its receipt must survive a kill of the run together | G2, T4 |
+| DD7 | Whether a decision records why no receipt was written | O3, R4 |
 
 ## Open questions
 
