@@ -21,7 +21,7 @@ a definition; meaning stays here, mechanics stay in the code.
 
 - **Universe** — all of the user's scattered digital content Canon is aware of; the goal is to resolve it.
 - **Resolution** — the outcome of content being archived or excluded; the universe shrinks from both directions until nothing uncertain remains. Two layers: **coverage** — the evidence Canon verifies — and the judgment that integrates it, which is the user's alone. Canon can prove unresolved; it never certifies resolved.
-- **Activities** — the six modes of work: gather, discover, orient, assemble, archive, with triage weaving through.
+- **Activities** — the eight modes of work: gather, discover, orient, assemble, archive, retire, preserve, with triage weaving through.
 - **Orientation** — mapping what a place *is* by how its content relates to the rest of the universe, before intent forms.
 - **Assembly** — the iterative work of gathering related content into a coherent collection; Canon's central human work.
 - **Triage** — the decision to dismiss. Narrower than everyday "triage": keeping is assembly's claiming, not triage.
