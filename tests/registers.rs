@@ -60,8 +60,8 @@ const CEILINGS: &[Ceiling] = &[
     },
     Ceiling {
         path: "src/core/CLAUDE.md",
-        words: 9351,
-        verifiers: 35,
+        words: 4335,
+        verifiers: 0,
     },
     Ceiling {
         path: "src/coverage/CLAUDE.md",
