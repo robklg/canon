@@ -96,6 +96,9 @@ cargo fmt            # Format code
 
 ## Constraints on the structure of the code
 
+A component deviates from a constraint only through an architecture decision in its
+specification. The decision names the constraint and gives the rationale.
+
 | Id | Constraint | Rationale |
 |---|---|---|
 | CANON-C1 | The code has an interface layer, an operations layer, and below them three peers: repository, domain and filesystem. The interface calls operations. Operations call the three peers. | Pure logic is testable with known input and output, without a database or a disk. |
