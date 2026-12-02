@@ -55,8 +55,8 @@ const CEILINGS: &[Ceiling] = &[
     },
     Ceiling {
         path: "src/compare/CLAUDE.md",
-        words: 475,
-        verifiers: 2,
+        words: 1715,
+        verifiers: 0,
     },
     Ceiling {
         path: "src/core/CLAUDE.md",

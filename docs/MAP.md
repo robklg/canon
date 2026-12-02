@@ -43,7 +43,7 @@ paths are examples.
 |---|---|---|
 | J1 | Resolve one root and retire it | G1 → O1 → D1 → O2 → G3 → R1 → T2 → T4 → L1 → L2 |
 | J2 | Assemble one collection from several locations and archive it | D1 → O1 → A1 → A2 → (assembly) → A5 → R1; repeated when more content is found |
-| J3 | Reduce the universe, largest reduction opportunity first | T1 → O1 → R1 or T2 → T4 → T1 |
+| J3 | Reduce the universe, largest reduction opportunity first | T1 → O1 → T5 → R1 or T2 → T4 → T1 |
 | J4 | Change the arrangement of archived content | R5 (one step) |
 | J5 | Preserve the archive and its records | K1, K2, K3, K4, K5 (unordered) |
 
@@ -186,7 +186,11 @@ column names rows of this map.
 | DD12 | In which class a rebuild reports a decision whose receipt is readable and yields no rows, and how it reports an origin root of a receipt that matches no root in the index | K2 |
 | DD13 | What a rebuild does with a receipt that no decision in the index refers to, after a loss of the database or a restore of an older copy: whether it restores the decision and its rows | K2, O3 |
 | DD14 | What a copy does on a destination whose file system offers no synchronization: the copy fails, or Canon copies and states that the copy was not synchronized | R1, R2, L2 |
-| DD15 | Whether the user can exclude empty content by naming its hash. The product-level specification says an empty file is not excluded through its object; the user documentation gives the hash as the explicit way | T2 |
+| DD15 | Whether the user can exclude empty content by giving its hash. The product-level specification says an empty file is not excluded through its object; the user documentation gives the hash as the explicit way | T2 |
+| DD16 | Which exit status `compare` gives when no object is only in one side and it left out sources that have no content hash, and how a script tells "the sides differ" from "compare refused or failed" | T5, T4 |
+| DD17 | Whether `compare` refuses, or states, two sides of which one is the same as the other or lies under it | T5, T2, T4 |
+| DD18 | Whether `compare` always states how many excluded sources it left out of a side, or only when the filter asks for excluded sources | T5 |
+| DD19 | Whether `compare` states the empty sources and the sources without a content hash that it left out per side, and whether it prints them on the standard output with the counts or on the standard error stream | T5 |
 
 ## Open questions
 
