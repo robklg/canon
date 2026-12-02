@@ -32,11 +32,7 @@ const LANGUAGE_REGISTER_BUDGET: usize = 3000;
 const COMPONENT_BUDGET: usize = 5000;
 
 /// The files that are larger than their budget today.
-const OVER_BUDGET: &[&str] = &[
-    "src/archive/CLAUDE.md",
-    "src/expr/CLAUDE.md",
-    "src/trail/CLAUDE.md",
-];
+const OVER_BUDGET: &[&str] = &["src/archive/CLAUDE.md", "src/trail/CLAUDE.md"];
 
 // ---------------------------------------------------------------------------
 // Measurement.

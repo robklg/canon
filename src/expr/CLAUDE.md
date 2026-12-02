@@ -1,507 +1,236 @@
-# expr/ — the expression facility
-
-The language for speaking about content in terms of facts, and everything that applies it.
-One vocabulary, two halves — **filters ask**, **patterns shape** — plus the pieces that turn
-either half into an answer. It is a *facility*, not a command: nothing here owns a CLI
-surface, and every subsystem that takes a **selection** consumes it.
-
-**The load-bearing promise**: a language rule is spoken exactly once, here. The rest of the
-engine consumes finished results — it never re-derives a rule. When a rule looks like it
-needs restating somewhere else, that is the signal something belongs in this facility.
-
-**Modules**: `domain/key`, `domain/read`, `domain/problem`, `domain/transform`,
-`domain/pattern`, `domain/vantage`, `domain/filter`, `domain/glob`, `domain/bind`, `domain/print`,
-`domain/row`, `domain/cache`, `domain/value`, `domain/alias`, `domain/statement`, `ops/filter`, `ops/bind`, `ops/pattern`, `ops/selection`, `ops/alias`,
-`ops/value`, `ops/notes`, `repo`.
-
-## Strata
-
-**`domain/`** — the language as pure logic, no I/O anywhere. `key` is the key vocabulary and
-how a written key is read. `read` is the reader — see The reader below — and `problem` what
-it records where a text cannot be read, and how a refusal draws it. `transform` holds the modifiers and path accessors a value can be
-put through. `pattern` reads, checks and evaluates the shaping half — see A pattern below — and
-`vantage` owns the one rule that half cannot answer per source — see The scope vantage below. `filter` is the asking
-half: the syntax tree the reader builds and the comparisons it reduces to. `glob` is a glob's
-own grammar and its matcher. `bind` reads each clause's value as its key's type — the modifier table, the
-input types, the refusal — and `print` is the printing rule. `row` is a report's rows — see The
-read-back round trip below. `statement` is the statement grammar — see The statement grammar below. `cache`
-is the shape a prefetched fact takes on its way to a comparison — it sits in domain, not ops,
-because putting a return type in the layer above the function that returns it is a
-repo-to-ops inversion. `value` resolves a key to a value for one source. `alias` checks
-the aliases file's entries and writes the text a manifest records for a filter that used one.
-
-**`ops/`** — the language applied. `bind` reads the stored keys' types and binds a filter or
-a report's keys, or refuses them. `filter` runs bound filters against real rows, against a
-prefetched cache rather than a query per source. `pattern` is the shaping half's trips to
-storage — `read_pattern`, binding a pattern against the stored keys' types, and the prefetch that
-reads its stored facts, the place the context-supplied law is applied rather than merely stated. `selection` is the set of sources an operation
-reports over or acts on — it lives here rather than beside any one command because exploring
-and acting must resolve to the same set. `notes` is what a selecting run recorded beside its
-evaluation and the lines an acting command's plan states from it — see Selection notes below. `alias` reads the aliases file, the first time a reading meets
-an alias, and hands its entries to the check. `value` reads a stored key's one value for a batch of sources, any key's as an
-expression reads it (`fetch_named_values`, for `worklist --emit`), a report key's typed
-(`fetch_row_values`), and how many sources have a value for each stored key
-(`count_values_by_key`).
-
-**`repo.rs`** — what the language needs read out of the database before it can be evaluated:
-`prefetch_facts` and `prefetch_status_data` fill the cache, `fetch_source_row` reads one source's
-row,
-`fetch_key_rows` reads a key's rows per source, on the source and on its content, and
-`fetch_all_key_rows` every stored key's, one source at a time.
-
-## The front door
-
-`src/expr.rs` re-exports the whole of the facility from outside: the items the rest of the
-engine writes down. The surface is pinned exactly — `subsystem_barrels_seal_to_their_pinned_surfaces`
-(`tests/architecture.rs`) — so changing it means editing the pin in the same commit.
-Everything else is private, and the strata are private modules: how the facility divides
-itself is its own business, and rearranging it must not be visible to any caller. One item is
-carried only as a parameter type, `NoteMarks`: `SelectionNotes::of` takes it and no consumer
-names it, so it rides with `#[allow(unused_imports)]` under the parameter-type rule; return
-types never join that way. `fetch_source_values` rides the same way for another reason: its one
-reader outside is the source-value law's verifier, a test.
-
-**Every inbound reach is at the front door.** Nothing outside names `expr::domain::…` or
-`expr::ops::…`, and nothing inside reaches a sibling subsystem's internals in either
-direction. A sibling may not bind the facility's own name (`use crate::expr;`) — the boundary
-checks cannot see through a bare `expr::` prefix.
-
-## The reader
-
-**What may stand at a position decides what is read there**, and where it cannot be read, that
-position's sentence follows (`domain/read.rs`: `read_filter`, and `read_keys` for `--key` and
-`--group-by`). A keyword is one only in exact capitals and only where one may stand; elsewhere
-the word is a value or a key's name. A status word (`archived`, `hashed`, `excluded`, `enriched`)
-is one only unquoted and in lower case, and takes `?` alone, refused with an operator, an accessor
-or a modifier; quoted or in other case it is a key name (`"archived"?` asks about
-`content.archived`; `status_words_count_only_in_lower_case_and_only_with_a_question_mark`). A key is read by one grammar, `domain/key.rs::read_key`,
-whose caller says what may end a bare name: in a filter a space, where a key stands alone only
-what may follow it there (`[` or `|`, and `,` in `--group-by`), so a space inside is the name's.
-There a `|`, or a `[` where an accessor may follow, after spaces is still the key's, after a name,
-a quoted name or a key alias (`spaces_before_transforms`); the forgotten-comma line keeps a spaced
-`|` or `[` with its part. A problem is recorded where it is met, as a byte range,
-and reading goes on: after a problem in a value at the value's end, after any other at the next
-`AND` or `OR` of the same group or the `)` closing it, quotes and closed parentheses
-stepped over. Reading **stops** only where everything after a point is inside it — an unclosed quote,
-`[` or `|bucket(` — and nothing is recorded after a stop. The reader words nothing that depends
-on a key's type: a value that cannot stand bare carries its first such character
-(`NeedsQuotes`, a wildcard outranking any other), and binding words it. `domain/problem.rs`
-draws a problem: the typed line that contains it, a caret counted in terminal columns, the
-sentence, its rule line, and a fix from a closed list (`Fix`). Pins:
-`a_keyword_is_a_keyword_only_where_one_may_stand`,
-`a_grammar_problem_resumes_at_the_next_and_or_or_closing_paren` and
-`reading_stops_at_an_unclosed_quote`.
-
-**A glob** after `~` or `!~` is read once into pieces by `domain/glob.rs::read_glob`, so quoted
-text stays literal; it ends where any value ends, and a set a space reaches is unclosed. Text
-compares as stored; `?` and a set member take one visible character (an extended grapheme
-cluster), only from where one starts. Each unquoted part holding a character a plain value
-cannot hold records its first; binding words it, or the reader where reading stops later in the
-glob, both through `needs_quotes_problem`. `!~` reads as `NOT` of the glob. Pins:
-`every_sentence_of_the_glob_grammar`, `inside_a_set_a_quote_is_a_member_and_a_space_ends_it`,
-`question_mark_takes_one_visible_character`, `the_matcher_stays_polynomial`.
-
-**Who reads through it**: binding (`--where`, `facts --key` and `--group-by`, a manifest's
-recorded query, a pattern's `{…}`), the printing rule and the aliases file's check. Its tree is `domain/filter.rs`'s `Expr`.
-
-**An alias** is `@` and an alias name where a condition starts or a key stands; elsewhere `@`
-follows its position's rule. A command hands `ExpressionText` (its texts, and where their aliases
-come from); the file is loaded at the first use, which stops a reading made without it, and that
-text is read again with it. A
-filter alias reads as its value's tree, and only `AND`, `OR`, `)` or the end may follow it; a key
-alias reads as its key, the key grammar continuing where that key ended. A value is one key or one
-filter, with no alias (`read_alias_value`); the file check, `domain/alias.rs::check_aliases`,
-reads nothing from the library and draws no fix, and one broken entry refuses every use. Places
-inside an alias stay in the value's coordinates; drawing puts the caret under the use, prefixes
-"in alias `@x`: " and shows nothing that rewrites text (`BindCause::at_use`, pinned by
-`every_place_inside_an_alias_points_at_its_use`). The alias name has one spelling,
-`domain/alias.rs::alias_name_at`.
-
-## Binding
-
-**The binding law**: between reading and evaluation every `--where` clause reads its value once,
-as its key's type, and a value that cannot mean anything for the key is refused by name before
-anything is selected — never a silent false that `NOT` turns into every row. Owner
-`ops/bind.rs` (`read_filters`), over the pure `domain/bind.rs`. `apply_filters` takes only
-`BoundFilters`, which only `read_filters` makes, so an unbound filter cannot run; `read_report`
-reads a `facts` report's `--key`, `--group-by` and `--where` the same way. A text with a problem
-the reader met never runs, though what of it could be read is bound, so its causes are named too
-(`a_filter_with_a_reading_problem_never_runs`). A key's type is read
-from all its rows (`core::repo::fact::key_types`), so suspension, scope and presence never move it.
-**Text is text**: against a text or path key, a bare value that reads as a number, a time or a time
-of day is refused, and quoted it is text — what it reads as, never how it looks (`input_type`);
-against a number or time key, a quoted value means the same as a bare one. A typed number is read
-form first, fit second (`core::domain::number`): held exactly as written, or refused.
-A `source.` name that is no source fact is an unknown key wherever a key stands, `?` and report
-keys included (`a_source_name_that_is_no_source_fact_is_an_unknown_key_wherever_it_stands`), and
-so is a key with no facts wherever a value is read, a report key included; only `?` binds one.
-Pins: `a_value_that_cannot_mean_anything_is_refused_before_selection` (the verifier),
-`every_negated_operator_selects_what_its_not_form_selects` (`!=` is `NOT =`, a source with no
-value included) and `a_type_that_changes_mid_run_refuses_the_run`.
-
-**A key's type changing while a run reads it** is checked one way, `domain/bind.rs::check_read_as`,
-by the filter and by a `facts` report: a key is read as its one type, as having no facts (a `?`
-alone), or as any type where no value is compared or read through a chain (a bare `?`, a bare
-report key), and
-a value that is not what the key was read as stops the run as an answer. A report key carries it
-as `ParsedFactKey`'s `read_as`. Pinned on the filter by `a_type_that_changes_mid_run_refuses_the_run`
-and `a_key_that_gains_its_first_facts_mid_run_refuses_the_run`, on the report by
-`a_type_that_changes_mid_report_refuses_the_report`.
-
-What a modifier reads and gives is one table, `result_of`, read by binding and agreeing with the
-chain; a `?` on a key with no facts walks it too, its first step from any type. Every problem and cause is
-collected into one `ExpressionRefused`, its causes matched with no `_` arm (`unknown_keys` and
-`join` add a command's refused names). Each is a `Problem` drawn under its typed line, a caret under
-the value, the key's name, a modifier's `|` or an accessor's `[`: one sentence naming the key as
-typed up to the problem (`Gives::statement`, one writer), the rule line, and a fix from the closed
-list (`Fix`); a key of mixed type keeps its `clause: statement` line and its counts. Where the key
-gives text, a character that needs quotes, or a wildcard after `=`, `!=` or in a list, is binding's
-sentence; any other type reads the value as that type. A glob binds only where the key gives text
-or a path, its one cause otherwise the type statement. **A fix shown reads back and binds**: each
-fix is read back and bound before it is shown, a filter's as a clause, a report's as a key
-(`keep_fix_that_binds`), and a `--group-by` item of known keys with no commas between them as a
-key list (`Fix::GroupingKeys`); a filter's quoted name only where it names a key with facts (`every_fix_shown_reads_back_and_binds`,
-`a_quoted_name_is_offered_only_for_a_key_with_facts`). No
-other filter is ever offered. A type mismatch on a key of type text carries the bottom line
-(`Conversion`), printed once, last, with each stored key's convert command
-(`the_conversion_line_is_printed_once_naming_each_stored_key`). **Held by discipline**: a new caller
-of `bind_key` calls the check, and a new reader of a key list `keep_grouping_keys_that_bind`. A cause about what a key is — mixed type, a type that changed or a
-key that gained its first facts while the run read it — is an answer, printed without `Error:`
-(`ExpressionRefused::is_answer`). Evaluation compares text by code point, a glob through its matcher, numbers
-exactly, times through the time noun's period table, a modifier's part as a whole number, a bucket's
-label by equality.
-
-A manifest's recorded query is bound like `--where`, read as specified with no aliases, its refusal's first line saying so,
-and an `@name` where an alias would stand refused by name. What a manifest records is
-`BoundFilters::recorded`, built in the reading that bound the filter: each use replaced by a
-filter alias's value in parentheses or a key alias's key, so the recorded query selects what the
-typed text selected (`the_recorded_text_selects_what_the_typed_text_selected`).
-
-## A pattern
-
-**The one key grammar** reads every `{…}`: `domain/key.rs::read_key` at its own position,
-`Grammar::Pattern`, which only the `}` may follow, so a key reads the same in a filter, a report
-key and a pattern, the `content.` default included (verifier
-`a_key_reads_the_same_in_a_filter_a_report_and_a_pattern`). `read_pattern_text` reads the literal
-text — a `}` with no `{`, a leading or trailing `/`, `//`, a whole name `.` or `..` — and each
-`{…}`, read as `--key` reads its argument: a space inside a bare name is the name's, spaces at
-the ends of the `{…}` are not, and a quoted name may hold a `}`. `@name` is refused, a status word is not a key, and `scope.rel_path` binds as a
-path. **Binding** is `ops/pattern.rs::read_pattern`, through `bind_pattern_key`
-(`Reads::Pattern`): a key with no facts is unknown, a key of mixed type one of the pattern's
-problems and never an answer (`ExpressionRefused::is_answer`). Every problem and cause is in one
-refusal, first line "cannot use the pattern as specified" (`every_sentence_of_the_pattern_grammar`).
-`BoundPattern` is made only there, and `evaluate` takes nothing else.
-
-**Where a value lands is decided by its type** (`evaluate`): a path value makes one directory per
-segment (`domain/transform.rs::path_segments`, the accessor's rule), a path with no segments none,
-the `/` joining it going with it only where keeping it would leave `//` or a leading `/`; any other
-value, in its one printed form, makes exactly one name and has no place where it holds `/`, is
-empty, is `.` or `..`, or holds a null character; a path with no segments leaves no file name
-where, had every other `{…}` given an ordinary name, the last name it stands in would be empty
-or `.`. The finished text is a `core::domain::path::ContainedPath`, the type the
-destination containment law is carried by, or the source is `NotPlaced::NotContained`
-(`where_a_value_lands`).
-
-**A source with no place carries every cause of every `{…}`** (`NoPlace`): each `NoPlaceCause`
-has its sentence naming the `{…}` as specified, a value's saying "a file or directory name",
-never which; its counted line (`count_line`, naming `/` where the sentence would quote a value);
-and the query entry its remedy names (`query_entry`, read back as a filter by
-`every_remedy_query_entry_binds_as_a_filter`). A remedy is composed by cause, never wording; a
-key's type changing while the run reads it is `NotPlaced::TypeChanged`, an answer, never a source
-with no place (`a_type_change_during_apply_stops_the_run_as_an_answer`).
-
-## The printing rule
-
-`domain/print.rs` writes a value or a key so that, typed into `--where`, it reads back as
-itself: bare where the reader reads the bare text back the same, double-quoted otherwise. The
-writer asks the reader — the filter reader (`reads_as_one_bare_value`, `reads_as_one_bare_key`)
-and the binder's input type — and keeps no character list (`every_printed_value_reads_back_as_itself`, and every
-printable one- and two-character value checked against the reader). A refusal's rule lines print
-through it. So does the statement that keys are of mixed type, with their types, and its way out
-(`mixed_type_statement`, `mixed_type_way_out`), which a refused filter, `facts`' listing,
-`cluster`'s summary, a manifest's comments and `import-facts`' skip lines read: the key prints
-through the rule, its control characters shown as pictures in `mixed_type_statement` (a refused
-filter's own sentence, `Gives::statement`, prints the key as typed), and its `canon facts convert` command (`convert_command`) names the full stored
-key, quoted for the shell only, and the type to convert to where its reader names one
-(`the_convert_command_is_quoted_for_the_shell_only`). Every bucket label is spelled and recognized
-here (`bucket_label`, `is_plain_bucket_label`, `threshold_bucket_labels`), the modifier handing over
-only a `BucketRange`, so a report, a rejection and a directory name say one label. A report's
-value prints against what its key gives (`printed_as`): every kind a chain gives, a part's word
-and a bucket's label bare. A key's name as the user spelled it (`printed_name`, a report's
-header) prints bare where it reads back as that same name, never swapped for the full stored key. Its inverse
-for a name, `printed_name_read`, reads Canon's quotes off by `read_quoted`, which the key-name
-reader applies to a typed name (`a_printed_key_reads_back_as_its_name`). **Where it does
-not apply**: a pattern's directory name prints text as it is, bare.
-
-## The read-back round trip
-
-**The read-back round trip**: every row a report prints carries its filter as a typed result
-(`RowFilter`, exact or wider), spelled only in `domain/row.rs` — a report spells no `--where`
-text. A row's cell and the value in its filter come from one constructor (`ParsedFactKey::row`),
-so the two cannot drift. Pasted as printed onto the same selection in the same zone, an unmarked
-row selects exactly the sources it counted; a coarse time beside finer ones in its period is
-marked `+` and its exact filter adds `AND NOT <key>|<next finer part>?` (`exactly`, read off
-`RowValue::grain` and `contained`, the time noun's period table); text or a path holding a control
-character is marked `!`, shown in control pictures (`pictured`), its filter a glob of quoted parts
-around a bare `?` per visible character holding one — wider. A key of mixed type's rows claim no
-filter. A report's value is read typed (`RowValue`) and counted under its row (`RowIdentity`: its
-type and its printed form, so on a key of mixed type the text `"2019"` and the number `2019` are
-two rows); values are ordered by type, then the type's own order, then printed form and type, so
-two values are equal in order only where they are one row and ties print the same every run; a report key carries what its rows
-are (`Rows`) and how it was spelled, which its header prints (`printed`), and a report's default is
-added as a modifier (`with_modifier`). Verifier `every_printed_row_selects_what_it_counted`
-(`facts`' tests, the report that consumes it). **Where it does not apply**: `ls -l`, `worklist`
-and `facts convert`'s own output, which make no paste-back promise.
-
-## The statement grammar
-
-`domain/statement.rs` is the one way to state a fact about a value and its type: a `Statement`
-is a `Subject`, `is` or `are`, and a `Complement`, or a subject and `cannot be` and a participle.
-The verb comes from the subject's count alone, and no other verb can be written. A value subject
-prints through the printing rule and a key subject through `printed_key`, so no caller prints
-either another way. The type nouns and the loss names are core's (`FactType::noun`, `Loss::name`).
-Where the problem sits and who fixes it stay the caller's: what can be done about a type — that
-it cannot change, a route through another type, a modifier that asks without changing anything
-stored — is help beside a statement, never one. Sentences about acts and their history are
-outside it too.
-Pins: `every_complement_reads_in_both_forms` and
-`a_value_subject_prints_through_the_printing_rule`. **Where it does not apply**: these
-statements about a value and its type are spelled in their own files and are not built from it —
-`Gives::statement` in `domain/bind.rs`, `mixed_type_statement` and `mixed_type_way_out` in
-`domain/print.rs`, the modifier no-value reasons in `domain/transform.rs`, the pattern statements in
-`ops/pattern.rs`, `import-facts`' skip lines, `facts delete`'s duration answer, and the number and time reading errors in core.
-
-## The scope vantage
-
-`{scope.rel_path}` means *the shape I was looking at*. What it measures from is the **vantage**:
-the deepest directory containing every scope that lies in the source's own root. One directory
-scope is its own vantage, and one **file** scope is the directory that file sits in — the same
-sentence, since a file's deepest containing directory is its parent; siblings share their
-parent, so each scope's own name survives at the destination and two siblings cannot collide;
-scopes in several roots each get their own; and it can never climb above a root, because every
-scope in a root is under it (`the_vantage_never_rises_above_its_root`, `domain/vantage.rs`).
-
-`domain/vantage.rs` owns it, and it is derived **once per run**, from an already-resolved
-recorded scope the caller hands in — what "the scope" means when there is more than one is not
-a question each reader answers for itself.
-
-**Two questions it must not answer for itself are shut at its signature.** `ScopeVantage::new`
-takes `&[DirectoryLocation]` — `core::domain::scope`'s measured-from register — so neither raw
-manifest text nor a resolved *item* path can be folded, and both are compile errors rather than
-guesses. Which root owns a prefix is the path law's question, answered once in
-`core::domain::scope`/`core::ops::scope`; whether a scope names a directory or one item is the
-index's, answered once at the manifest door. What is left here is this type's own question
-and nothing else. It also sees only the resolution's **confirmed** scopes: a line the index could
-not confirm reaches it as nothing at all, so it cannot drag a common prefix above the sibling
-that did confirm.
-
-The item half is why the signature is a `DirectoryLocation` and not a scope. Fold an item path
-and `common_path_prefix` has no divergent component to drop, so the vantage becomes the file
-itself, `path_strip_prefix` yields `""`, and every entry aims at the destination directory —
-surfacing at `apply` as a destination conflict over a blank path, at the far end of the
-pipeline from its cause. Two or more files always leave their directory behind, so the
-multi-file case worked by coincidence rather than by rule; both are now answered by the one
-rule. The neighbour table (`the_grain_table_answers_every_neighbour_by_one_rule`) keeps the
-degenerate row where it can only be read beside the rows that make it obviously wrong.
-
-**A vantage is constructed only where a manifest is written** — `cluster generate` and
-`cluster refresh`, through one shared measure function — which records each entry's measured
-path into the lock file. Pattern evaluation therefore **reads** the settled value rather than
-deriving one: `EvalContext` carries `scope_rel: Option<&str>`, not a vantage, and evaluation's
-`scope.rel_path` arm is a lookup. The strip happens at write time, through the path law's own
-`path_strip_prefix`.
-
-**An absent measurement is refused for exactly two reasons, and each states its own.** A lock
-written before the measurement was recorded in it is one; a lock built while the manifest
-declared no scope is the other — the lock's fact both times, never the manifest's, which may
-have declared a scope since. The facility cannot tell them apart on its own: both are an absent field on an
-entry, and the difference is a property of the **lock file**. So the caller hands it in, as
-`Unmeasured` (`domain/pattern.rs`), beside the measurement itself — `EvalContext::set_scope_rel`
-takes both, because half of that pair is a state no caller means to be in. Pinned by
-`an_unmeasured_entry_is_refused_by_the_reason_it_is_unmeasured`, which also asserts the *other*
-message does not appear.
-
-**Neither message names a remedy**, which is the rule rather than an omission. A refresh does
-rebuild an old lock, but reaches an applicable manifest only where the recorded scope confirms
-something to measure from — a fact about the manifest this facility never sees. The reason is
-what it can warrant; the remedy belongs to whoever holds both facts.
-
-**There is no fallback**, on purpose: a destination is the one decision a user cannot un-decide
-after a move, so the alternative to refusing is inventing one — and a refusal naming a remedy
-that cannot work is one step short of that.
-
-Where it does not apply: `scope.rel_path` is pattern-only and never reaches a filter — a
-`--where` clause has no access to a manifest's scope, which is why `SCOPE_REL_PATH` is a plain
-const rather than a `Key`. The facility itself never reads the manifest or the
-lock; the consumer hands it the measured value.
-
-**Whether a pattern names that key is the facility's answer, not the consumer's**
-(`BoundPattern::names_scope_rel_path`). A consumer needs it to tell two expansion failures apart — a
-scope it has not got, and a fact no source carries — which take opposite remedies; without it the
-advice is wrong for half the readers. Answered here because the alternative is a consumer matching
-on the key's spelling or on a sentence's wording, which is a second copy of a language rule
-living outside the language.
-
-## The context-supplied law
-
-**A key the pattern evaluation context answers is never read from the facts table.**
-
-Why it has to be a law rather than a habit: if a stored fact reaches evaluation wearing a
-computed key's name, it wins, and where files land changes. That is the one decision a user
-cannot un-decide after a move, so this sits on the destination-deciding path and is graded
-accordingly.
-
-Two owners, one on each side of the seam.
-
-- **The set side** — `PatternFacts` (`domain/pattern.rs`), the wrapper the fetch hands to
-  evaluation. Its invariant *is* the law: nothing in it is a key the context supplies. Rung:
-  **unrepresentable** — the only public way to build one is `from_entries`, which is
-  `#[cfg(test)]`, so the invariant is refused by the build rather than held by anyone
-  remembering it.
-- **The fetch side** — `is_context_supplied` (`domain/pattern.rs`), applied by
-  `prefetch_pattern_facts` (`ops/pattern.rs`). Rung: **pinned**.
-
-**The predicate is derived, not listed — but only half of it.** The derived half reads
-`Key::is_computed`, which reads `source_row_value`'s own arms; a hand-written list gets
-`hash`/`hash_short` wrong, built-in keys the source row cannot answer. The other half —
-`SCOPE_REL_PATH` and `CONTENT_HASH` — is named literally: the first names no key, the second the
-source row cannot answer though the lock entry recorded it, which `{hash}`, `{hash_short}` and
-`{content.hash.sha256}` read; it is pinned rather than derived. `a_key_is_computed_exactly_when_the_resolver_answers_it`
-(`domain/value.rs`) holds the derived half and is deliberately not widened to the other two:
-asserting the equality over them would assert something false.
-
-**The rule leaves the facility as a fetch, never as a predicate.** `is_context_supplied` is
-`pub(in crate::expr)`; what callers get is `prefetch_pattern_facts`, which applies it for them.
-Exporting a predicate for three callers to remember to call reproduces exactly the failure this
-repaired, so a wrong site is made impossible rather than merely detectable — and
-`the_context_supplied_set_is_spelled_only_inside_expr` (`tests/architecture.rs`) catches a
-spelling appearing anywhere outside.
-
-**Reach: this facility, argued rather than defaulted.** The asking half needs no such rule —
-the filter's compare and a report's `row_value` read a computed key from the source row only, so
-shadowing is already structurally impossible there. No canon-wide reach is claimed.
-
-One narrowing to know about: the law drops only what the context actually supplies, never the
-whole `source.` namespace. A `source.*` key that is not a source fact is supplied by nothing and
-shadows nothing, so it is fetched like any other stored fact — pinned by
-`a_key_the_context_does_not_supply_is_fetched` (`ops/pattern.rs`). No Canon writer can create
-such a row, which is why the widening is unreachable in practice and pinned anyway.
-
-## The per-source comparison reads its row through `repo`
-
-`ops/filter.rs` speaks no SQL. A key the source row computes, compared or tested for existence,
-is resolved per source, and the row it is resolved from — the source's attributes — comes from
-`repo.rs`'s `fetch_source_row`, read at most once per source for the evaluation and the notes
-together (`noting_reads_each_source_row_once`). Every other key, the content hash included, is compared on the source's one
-value, read from the prefetched cache (`FactCache::value`). The comparison stays in `ops`;
-moving it into `repo` would put comparison logic in the repository instead.
-
-## Source-row values are derived once
-
-`source_row_value` (`domain/value.rs`) is the one place a value is derived from a source row,
-a built-in key's through a source fact's arm where it is a short name for one (`size`, `ext`), which
-`BuiltinKey::source_fact` alone says — the size buckets, the year grouping and the save-time cause read it too; `--where`,
-`facts --key`, `--emit` and `{source.*}` read it. Readers
-split computed from stored by the key (`Key::is_computed()`, pinned equal to the resolver's answer on a readable source), never
-by its `None` or by listing: a computed key the row cannot answer has no value. `hash` reads as `content.hash.sha256` and `hash_short` as
-`content.hash.sha256|short` (`BuiltinKey::reading`) everywhere, a pattern reading that key off
-the hash the lock entry recorded. Pinned per reader.
-
-**The key-name law**: every command taking a key's name reads it through `read_key_name`
-(`domain/key.rs`), declaring how (`NameReading`): a name a person typed has Canon's printed
-quoting read off (`facts delete`, `facts convert`, `--emit`), a tool's or an already-read name
-is read as written (import, `Key::read`). It gives the source fact, built-in key and content fact
-the name names, and each command applies its own rule: an expression and `--emit` take them in that order, import and `facts delete` the
-content reading alone, and `facts convert` the content reading with its own refusals. A consumer then decides by the key read (`ParsedFactKey::key`), never
-the text, since quoting never changes which key. Verifier
-`a_key_is_read_by_the_name_import_stored_it_under` (`facts/domain.rs`); `--emit`'s leg is in
-`worklist/ops.rs`, and both readings are pinned at the owner (`a_name_is_read_as_its_caller_declares`).
-
-## Selection notes
-
-**The selection notes law**: an acting command's plan counts what its selection's own
-evaluation decided, by one rule, in `ops/notes.rs`. A key is negated when its comparison sits
-under an odd number of negations in the bound tree — each `NOT`, `!=`, `!~` and `NOT IN` counting
-one, since the reader reads each negated operator as `NOT` of its positive form — and `of which N
-have no <key>` counts, among the sources the command acts on, those `?` on the key as written
-does not select; on `exclude set-object` an object counts when none of its selected sources has
-a value. A time compared against a typed period finer than the time spans it when the boundary
-falls strictly inside its period (`ClockSpan::spans`, the time noun's, beside the period table
-and pinned against it); its line counts "selected" over what the command acts on and "not
-selected" over what the filter did not select, so a source the filter selected and the command
-leaves alone is in neither. Why: a count taken over the whole selection reports values entering
-an act that does not touch them.
-
-The marks are taken in the selecting loop itself, over the same cache and row read, through
-`apply_filters_noting` where `SelectionParams.notes` asks: a second evaluation could read values
-changed in between, and the line would disagree with the act. The lines are composed here once,
-since the decision record, the receipt and the manifest carry them — the key as typed, the period
-through the printing rule, no line at zero — and joined under a count by `SelectionNotes::under`. Verifier `the_notes_count_what_the_selection_decided`.
-
-Where it does not apply: a command that does not act never asks (`notes: false`) — `ls`,
-`facts`, `coverage`, `worklist`, `compare`, `survey`, and `cluster status`, which selects
-nothing; nor single-target exclusion, which no filter selects. A bare `NOT key?` gives no line,
-since it already selects exactly what has no value.
-
-## The source-value law
-
-**A source has one value for a stored key**: its content's fact; the source's own only where the
-content has none. `source_value` (`domain/value.rs`) decides it. Readers reach it
-through `FactCache::value` (the filter), `fetch_source_values` (`ops/value.rs`: patterns, `facts`
-reports through `fetch_row_values`, and `worklist --emit` through `fetch_named_values`),
-`count_values_by_key` (the key list's counts, what a bare `<key>?` selects), or `source_values` (`domain/value.rs`), which `cluster generate`
-hands the facts it already holds for a source; none outside pairs the two rows or picks
-between them, and which row a fact sits on is the fact noun's (`FactEntry::is_on_source`). Why:
-a filter matching either row selected sources the report beside it never counted.
-
-Pinned by `one_source_one_value_in_filter_report_pattern_and_worklist`, which asks the four
-surfaces, an empty file among its sources; `cluster generate`'s facts comment by its own
-`the_coverage_comment_reads_one_value_per_source`.
-
-A content row Canon cannot read still decides, so the source has no value. Where it does not
-apply: a key's type (`core::repo::fact::key_types` reads every row); a
-computed key, never read from the facts table.
-
-## The clock is a parameter
-
-Times read through the frame rule on the clock the facility is handed — `SelectionParams.clock`,
-`EvalContext`'s `clock`, the display and report functions' `zone` — never the machine's; a
-manifest's run is handed the zone the manifest or its lock records. A modifier answers `Modified`: a value, or
-no value and its `NoValueCause`, which every reader treats as a missing fact, `?` included; a slice
-always has a value; a pattern gives a too-coarse
-time `NoPlaceCause::TooCoarse`, a typed cause the archive's remedy reads, never its sentence. A typed
-`--where` time is translated to that zone's local time once per run.
-
-A modifier's result is typed — a number part a number; `|date`, `|yearmonth` and `|datetime` a
-time with no offset; `|time` a time of day, which has no date — and printed one way,
-`domain/transform.rs::rendered`, which patterns place, `facts` reports and a later text modifier
-reads.
-
-**A time of day has no date.** `|time` gives a reading on a reference day, so only `|hour`,
-`|minute`, `|second` and `|time` may read it (`Modifier::reads_a_time_of_day`, one rule):
-binding refuses the rest and the chain errors on them, so no pattern places a date read off
-that day (`the_table_and_the_chain_agree_on_a_time_of_day`). A text modifier after `|time`
-reads its printed form, so `|time|lowercase|year` reads text and has no value.
-
-**A run says whether it read an instant on the clock** (`Selection.read_an_instant`,
-`Placement::used_an_instant`), and the chain answers it at the step that reads
-(`apply_chain`'s `Chained`): an instant compared or printed with no transform, a time modifier
-given an instant or text that reads as one — after an accessor or another modifier too — and a
-typed time with an offset; never a local time or a number. Pinned by
-`the_instant_rule_reads_only_what_reads_a_clock`; a facility answer, with no roster row.
-
-## Mechanics
-
-None of these is visible from the code that trips it.
-
-- **A barrel re-exporting the facility's own repo stratum must be fully qualified** —
-  `pub use crate::expr::repo::f;`, never `pub use repo::f;`. A front door classifies as
-  interface code, and the scanner's textual check reads a bare `repo::` as the shared
-  repository layer.
-- **`use crate::expr::repo;` is refused outright** — it binds the bare name `repo`, so a
-  later `repo::…` in that file would read as the shared layer. Import the items in full
-  instead of aliasing the module.
-- **The front door, the barrel pin and the strata seal land in one commit**, because each of
-  the three makes the other two mean something different.
-- **A stratum front door's doc comment goes stale the moment a module joins it** — the `//!`
-  and the `mod` line are edited in different commits, so nothing puts them in one diff.
+# expr
+
+Component specification: requirements (ISO/IEC/IEEE 29148, EARS) and an arc42 black box
+description.
+
+This page states the required behaviour of expr. The code states the actual behaviour. A
+difference between the two is a defect in the code, unless the product owner changes the
+requirement.
+
+## Purpose and responsibility
+
+Expr is the expression language of Canon (register: Expression, Expression facility, Selection).
+A filter selects sources by their facts. A pattern gives each source of a manifest its
+destination path in the archive. Expr parses both, type checks them against the types of the
+keys, evaluates them, and prints values and keys in the form in which the user can enter them
+again. Expr has no command. The user relies on it twice: an effectful command acts on the
+sources that a filter selects, and `apply` puts each file where a pattern says.
+
+Expr serves the user tasks G3, G4, D1, D2, A1, A5, R1, T2 and K4 of the user story map
+(`product/MAP.md`). It holds the use case of A5, which the manifest pattern realizes.
+
+Terms used on this page:
+
+- **Filter**: a boolean expression over facts, given with `--where` or recorded in the `query`
+  of a manifest. Several filters combine with AND.
+- **Pattern**: the `output.pattern` of a manifest: literal text and placeholders. It gives each
+  source its destination path below the destination directory.
+- **Placeholder**: `{…}` in a pattern. It holds one key expression.
+- **Key expression**: a key, followed by any number of path accessors (`[i]`, `[a:b]`) and
+  modifiers (`|name`).
+- **Report key**: a key expression given with `facts --key` or `--group-by`.
+- **Status predicate**: `archived?`, `hashed?`, `excluded?` or `enriched?`. It asks for the
+  state of a source and is no key.
+- **Alias**: a filter or a key expression that has a name in `aliases.toml` in the Canon home,
+  used as `@name`.
+- **Type check**: the step between parsing and evaluation. Canon determines the type of each key
+  (CANON-29) and interprets each entered value as that type (CANON-26).
+- **No value**: a source has no value for a key expression where it has no value for the key
+  (CANON-25), or where an accessor or a modifier gives none (EXPR-9).
+- **Mixed type**: the type of a key whose facts hold more than one type.
+- **Lock entry**: the record of one source in the lock of a manifest. The specification of
+  `archive` states what the lock holds.
+- **Destination directory**: the directory `output.base_dir` in the archive root of the
+  manifest.
+
+## Context of use (ISO 9241-11)
+
+- The user types a filter in a shell. Values hold spaces, quotes and characters of any
+  language, some of which consist of several code points.
+- The user enters a value, a key or a filter that Canon printed in a report or in a refusal.
+- The user tries a filter in a query command and then gives it to an effectful command.
+- A manifest records a filter. Canon evaluates it again weeks later, on another machine, in
+  another time zone, with another aliases file.
+- The user edits a pattern by hand, and `apply` moves thousands of files to its destinations.
+- Facts come from external tools: text in the form of a number or a date, times of different
+  precision, empty values, values that hold `/`, keys of mixed type.
+- A key has no facts yet, before its first import.
+- Another Canon process imports or converts facts while a selection or an `apply` runs.
+
+## Use case A5: give a collection one arrangement in the archive
+
+**Primary actor**: the user.
+
+**Stakeholders and interests**:
+
+- The user wants the collection as one directory tree in its canonical home, arranged by facts
+  or by the directory structure in which it was found. After a move the user cannot take a
+  destination back: a file in the wrong place must be found and moved by hand.
+
+**Preconditions**: a manifest and its lock exist for the selection (R1).
+
+**Minimal guarantee**:
+
+- MG1: Canon gives a source a destination only from the pattern as written, the lock entry, the
+  facts of the source and the time zone that the lock records. It uses no fallback value.
+- MG2: every destination lies inside the destination directory.
+- MG3: where Canon cannot parse or type check the pattern, no source gets a destination.
+- MG4: Canon states how many sources have no destination, and each cause with the number of
+  sources that met it.
+
+**Success guarantee**:
+
+- SG1: every source in the lock has exactly one destination.
+- SG2: the destination of a source is the same on every machine and in every run, while the
+  pattern, the lock and the facts are unchanged.
+- SG3: sources from locations with different directory structures are in one directory tree,
+  arranged by the pattern.
+
+**Trigger**: the user opens the manifest of a selection to choose its arrangement.
+
+**Main success scenario**:
+
+1. The user writes the pattern in `output.pattern`: literal text and placeholders.
+2. The user runs `canon cluster status <manifest>` or `canon apply <manifest> --dry-run`.
+3. Canon parses the pattern and type checks each placeholder.
+4. Canon evaluates the pattern for each lock entry, in the time zone that the lock records. A
+   path gives one directory per segment. Any other value gives one name.
+5. Canon states how many entries have no destination, and the user reviews the destinations.
+6. The user repeats steps 1 to 5 until the arrangement is as intended, and applies the manifest
+   (R1).
+
+**Extensions**:
+
+- 1a. The user keeps the directory structure as found: `{scope.rel_path}` keeps it below the
+  scope of the manifest, `{source.rel_path}` below the root.
+- 3a. The pattern has a syntax error, uses an alias or a status predicate, or uses a key that
+  has no facts or is of mixed type: Canon refuses the pattern and states every problem.
+- 4a. A source has no value for a placeholder: the source has no destination (EXPR-20). The
+  user imports the facts, changes the pattern, or adds the filter that Canon gives to the query
+  and refreshes the manifest.
+- 4b. A value cannot be one name: the source has no destination (EXPR-17), stated as in 4a.
+- 4c. The pattern uses `{scope.rel_path}` and the lock entry records no path relative to the
+  scope: the source has no destination. Canon states the reason and uses no other value.
+- 4d. The type of a key changes during the run: Canon stops the evaluation and states the key.
+- 5a. Two sources have the same destination: `apply` refuses (R1). The user adds a placeholder
+  that distinguishes them, such as `{hash_short}`.
+
+## Functional requirements
+
+Every requirement in these tables has priority Must have.
+
+### Keys
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| EXPR-1 | Canon shall interpret the name of a key by one rule in a filter, in a report key, in `worklist --emit` and in a placeholder. The name of a built-in key is that key. A name with the prefix `source.` or `content.` is that source fact or content fact. Any other name is the content fact of that name. Quotes around a name do not change which key it is. A built-in key that stands for another key expression (`size`, `ext`, `mtime`, `id`, `hash`, `hash_short`) has the value of that expression in every use. | D1, D2, A5; the user documentation. Prevents a filter that selects by one fact and a pattern that places by another under one name, and a content fact imported as `size` from replacing the size of the file. |
+| EXPR-2 | If a name that starts with `source.` is no source fact, then Canon shall refuse the text, in every use. If a content fact other than the content hash has no facts, then Canon shall refuse a text that compares, reports or places its value. Canon shall accept such a key with `?`, with or without accessors and modifiers, and it selects no source. | CANON-26; G3: a filter selects the sources that lack a fact before the first import of its key. Prevents a comparison on a misspelled key that is false for every source, which `NOT` turns into every source. |
+
+### Filters
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| EXPR-3 | Canon shall treat `AND`, `OR`, `NOT` and `IN` as operators only in capitals and only where an operator can stand. Canon shall treat a word as a status predicate only where it is unquoted and in lower case, and shall accept it with `?` alone: not with a comparison operator (`=`, `!=`, `~`, `!~`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`), an accessor or a modifier. In a report key, in `worklist --emit` and in a placeholder, Canon shall refuse the word unquoted and in lower case. Quoted or in another case it is the name of a key; where a value stands, a value. | D1, A5-3a; the user documentation. Prevents a value `OR`, or a content fact `archived`, from being out of reach of a filter. |
+| EXPR-4 | `<key>!=<value>`, `<key>!~<glob>` and `<key> NOT IN (…)` shall select exactly the sources that `NOT` of the positive form selects. They select a source that has no value. | D1, T2; the user documentation. Prevents two meanings of one negation. |
+| EXPR-5 | Canon shall accept a glob, after `~` or `!~`, only for a key expression that gives text or a path. `*` matches any run of characters, `/` included. `?` and a member of a set match one extended grapheme cluster. A quoted part matches its text literally. Canon shall match text as stored: case-sensitively and without Unicode normalization. | D1; the user documentation. Prevents `?` from matching part of a character that the user sees as one, and a quoted `[2024]` from being interpreted as a set. |
+| EXPR-6 | While a key expression gives text or a path, Canon shall refuse an unquoted entered value that has the form of a number, a time or a time of day, and shall interpret the same value in quotes as text. While a key expression gives a number or a time, a quoted value means the same as the unquoted value. Canon shall compare numbers exactly and text by code point; times follow CORE-16. | CANON-26; G4, K4; the user documentation. Prevents a comparison in character order, in which `10` is before `9`, where the user asked about numbers or dates, and `=0.3` from selecting a number that only rounds to 0.3. |
+| EXPR-7 | Canon shall interpret a filter alias as its value in parentheses, and a key alias as its key expression, which modifiers can follow, and an accessor only where the value of the alias is a key alone. The value of an alias is one filter or one key expression and uses no alias. If an entry of the aliases file is invalid, then Canon shall refuse each text that uses an alias and shall state the entry. A command that uses no alias does not depend on the file. | D1; the user documentation. Prevents `NOT @a`, or `@a AND @b`, from applying to a part of the value of the alias only. |
+| EXPR-8 | When `cluster generate` records a filter in a manifest, the recorded text shall hold the value of each filter alias in parentheses and the key expression of each key alias, so that the recorded text selects what the entered text selected. Canon shall refuse `@name` in the query of a manifest and in a pattern, and shall state the name. | R1, A5. Prevents a manifest whose selection changes when the aliases file changes or when the manifest is used on another machine. |
+
+### Type check and evaluation
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| EXPR-9 | Where an accessor or a modifier cannot give a value for the stored value of a source, the source shall have no value for the key expression: a time that is coarser than the modifier needs, text that is no number for `\|number`, a number below zero for `\|bucket` without thresholds, an index beyond the last segment. `?` is then false, and a pattern gives the source no destination. A slice beyond the last segment gives a path with no segments, which is a value. | CORE-14; G3, A5. Prevents a time that is known to the year from being selected or placed as January. |
+| EXPR-10 | Canon shall type check each accessor and each modifier against what the step before it gives, by the rule that evaluation uses, and shall refuse a step that cannot take it. After `\|time`, which gives a time of day without a date, Canon shall accept of the time modifiers only `\|hour`, `\|minute`, `\|second` and `\|time`; a text modifier takes its printed form (EXPR-22). Canon shall refuse a key of mixed type wherever a text compares, modifies or places its value, and shall state the types and the `canon facts convert` command for the key. | CANON-26, CANON-29; K4, A5. Prevents an evaluation that fails at a step that cannot take its input, and a directory with the name of a date that Canon took from a time of day. |
+| EXPR-11 | If, during an evaluation, a value of a key is not of the type that the text was checked against, or a key that was checked as having no facts has a fact that an accessor or a modifier reads, then Canon shall stop the evaluation, shall state the key, and shall give no selection and no destination. In a pattern this is no cause of EXPR-20. | CANON-Q3, CANON-29; T2, R1. Prevents a selection or an arrangement computed partly under one type and partly under another. |
+| EXPR-12 | When Canon refuses a text, it shall refuse it before it selects or places anything, and shall state every problem that it finds in every text that the command was given, each with the text as entered and the position of the problem. After an unclosed quote, `[` or `\|bucket(` Canon examines nothing further in that text. For a problem in the value of an alias, the position is the use of the alias, and Canon states the alias. | CANON-26; D1. Prevents a result from a text of which only a part was understood, and one run per problem. |
+| EXPR-13 | Canon shall offer a corrected text in a refusal only where the corrected text itself passes parsing and the type check. It shall offer a quoted key name only where a key of that name has facts. It shall offer only corrections of the form of the text, and no filter of another meaning. A `canon facts convert` command that Canon prints shall refer to the full stored key, quoted for the shell only. | CANON-26; D1, K4. Prevents advice that Canon refuses when the user follows it, and a suggestion that selects what the user did not ask for. |
+| EXPR-14 | Expr shall give, with each selection and with the destinations of a manifest, whether the result depended on the time zone. It did where Canon compared or printed an instant, gave an instant or text in the form of one to a time modifier, or interpreted an entered time with an offset. Times without an offset and numbers do not depend on it. | CANON-28; R1: a refresh in a changed time zone states that the selection can change. Prevents a silent change, and a warning where the time zone cannot matter. |
+
+### Patterns
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| EXPR-15 | Canon shall refuse a pattern whose literal text starts or ends with `/`, holds `//`, holds a path component `.` or `..`, or holds a `}` without a `{`. It shall refuse a placeholder that is not one key expression. | A5-3a; CORE-10. Prevents a destination with an empty component, or one outside the destination directory. |
+| EXPR-16 | The type of the value of a placeholder shall decide what the placeholder gives. A path gives one directory per segment. A path with no segments gives nothing, and a `/` beside it is left out where keeping it would give `//` or a leading `/`. Any other value gives exactly one name: its printed form, without quotes. | A5 step 4; the user documentation. Prevents a value that is not a path from adding directories that the pattern does not state. |
+| EXPR-17 | If a value that is not a path holds `/` or a null character, is empty, or is `.` or `..`, then the source shall have no destination. If the pattern gives a source no file name, or a path that does not lie inside the destination directory (CORE-10), then the source shall have no destination. | A5-MG2, A5-4b. Prevents a value such as `a/b` or `..` from placing a file in a directory that the user did not write, or outside the archive. |
+| EXPR-18 | For a key whose value the source itself gives (a source fact, a built-in key) or the lock entry gives (`scope.rel_path`, and the content hash for `hash`, `hash_short` and `content.hash.sha256`), a pattern shall use that value and never a stored fact of the same name. | A5-MG1. Prevents a stored fact under the name of such a key from taking the place of the value and changing where files are put. |
+| EXPR-19 | `scope.rel_path` is a key in a pattern only. For `{scope.rel_path}` Canon shall use the path that the lock entry records (CORE-9) and shall compute none during evaluation. If the entry records none, then the source shall have no destination, and Canon shall state which reason holds: the lock has a format from before Canon recorded that path, or the lock was built while the manifest recorded no scope. The reason is about the lock, not about the manifest as it is now. Canon shall use no other value, and the sentence that expr composes states no remedy. | A5-4c, A5-MG1. A destination is the one decision that the user cannot take back after a move. A refresh helps only where the recorded scope has a confirmed path (CORE-7), which expr does not know, so a remedy stated here can fail. |
+| EXPR-20 | Canon shall give every cause of every placeholder for the sources without a destination, with the placeholder as written. It shall count the sources per placeholder and cause. Where sources have no value for a placeholder whose key expression can stand in a filter, Canon shall give the filter that leaves those sources out, in a form that the query of a manifest accepts. | A5-4a, A5-MG4; CANON-Q4. Prevents one run per cause, and a filter that Canon refuses when the user adds it to the manifest. |
+
+### Printed forms
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| EXPR-21 | Canon shall print a value, a key and the range label of `\|bucket`, where they consist of printable characters and the user can enter them in a filter, in the form that the parser and the type check interpret as that same value or key: unquoted where the unquoted text is interpreted as itself, in double quotes otherwise. A time prints without an offset and to the second at most; entered as printed, it means the span that it shows. This holds in a report, in the list of keys, in a refusal and in the statement that a key is of mixed type. A key in its printed form, entered as the key of `facts delete`, `facts convert` or `worklist --emit`, is that key. | CANON-26, CANON-27; D2, D1; the user documentation. Prevents a printed value that, entered as printed, is refused or selects other sources. |
+| EXPR-22 | The result of a modifier shall have one printed form: in a report, in a name that a pattern gives, as the input of a text modifier that follows it, and in a refusal. | D2, A5. Prevents a report that shows `Q3` for sources that `apply` puts in a directory of another name. |
+
+### Selection
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| EXPR-26 | For the same filters, the same scope and the same time zone, Canon shall select the same sources in a query command as in an effectful command. The two differ only by the sources that a command includes or leaves out by a rule that its own specification states (CANON-20). | Register: Selection, "what you act on is what you saw"; D1, T2, R1. Prevents an effectful command from acting on sources that the query command did not show. |
+
+### Statements under the count of an effectful command
+
+These requirements hold for the commands that act on the sources that a filter selects: `exclude
+set`, `exclude clear`, `exclude duplicates`, `exclude set-object`, `cluster generate`, `cluster
+refresh` and `facts delete`.
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| EXPR-23 | Where the filter holds a comparison on a key expression under an odd number of negations (`NOT`, `!=`, `!~` and `NOT IN` count one each), Canon shall state under the count `of which N have no <key>`, with the key expression as entered. N is the number of sources that the command acts on for which `<key>?` is false. For `exclude set-object`, an object counts where none of its selected sources has a value. Canon shall print no line where N is 0, and none for `NOT <key>?` alone. | T2, R1; EXPR-4; CANON-Q4. Prevents an exclusion or a manifest that takes sources only because they lack a fact, without the user knowing it. |
+| EXPR-24 | Where the filter compares a time with an entered period, and the span of a stored time reaches over a boundary of that period (CORE-16), Canon shall state how many such sources the filter did not select, how many the command acts on, and the sum of the two. A source that the filter selected and the command does not act on is in neither count. | T2, R1; CORE-16; CANON-Q4. Prevents a time that is known to the year from being excluded or left out by a filter on a month, without notice. |
+| EXPR-25 | Canon shall take the counts of EXPR-23 and EXPR-24 in the evaluation that selects the sources, and shall count the sources that the command acts on, not the whole selection. The lines are the same in the plan, under `--yes`, in the summary of the decision, in the receipt and in the manifest. | CANON-14. Prevents a line that disagrees with the act because a second evaluation used values that changed in between, and a count of sources that the act does not change. |
+
+## Quality requirements (ISO/IEC 25010:2023)
+
+| Id | Characteristic – sub-characteristic | Requirement | Fit criterion | Refined by |
+|---|---|---|---|---|
+| EXPR-Q1 | Functional suitability – Functional correctness | Invariant (round trip): a value or a key that Canon prints for use in a filter is interpreted, when entered, as that value or key. | For every key of type text or path and every value of printable characters, `<key>=<value>`, both as printed, selects exactly the sources that have that value for that key. | EXPR-13, EXPR-21, EXPR-22; CANON-26 |
+| EXPR-Q2 | Functional suitability – Functional correctness | The destination of a source depends only on the pattern, the lock entry, the stored facts of the source and the time zone that the lock records. | Two evaluations of one manifest on machines with different time zones, working directories and aliases files give the same destination for every entry. | EXPR-8, EXPR-18, EXPR-19; CANON-28 |
+| EXPR-Q3 | Performance efficiency – Time behaviour | The time to match a glob against a value is polynomial in the lengths of the glob and the value. | A glob of n `*` wildcards, matched against a value of n characters that it does not match, ends in time polynomial in n. | EXPR-5 |
+
+## Constraints
+
+| Id | Constraint | Rationale |
+|---|---|---|
+| EXPR-C1 | Expr reads neither a manifest nor a lock, and resolves no scope. Its caller gives it the values of the lock entry, the reason for a missing path relative to the scope, and the time zone. | What "the scope" means where a manifest records several paths is decided once, where the manifest is written (CORE-9), and not at each evaluation. |
+
+## Known limitations (accepted risks)
+
+- Text is compared as stored: `B` is before `a`, `10` is before `9`, and one letter in two
+  Unicode normalization forms is two texts. CANON-5 applies to a path given as an argument, not
+  to a value in a filter.
+- `<key>?` is accepted for a key that has no facts (EXPR-2). With a misspelled key, `<key>?`
+  selects nothing and `NOT <key>?` selects every source, without a refusal and without a line
+  under the count (EXPR-23). A status predicate in another case, such as `Archived?`, is the
+  content fact of that name (EXPR-3), with the same effect where no such fact exists.
+- A time with a time of day puts `:` into a name. Some file systems do not allow that, and expr
+  does not check the storage of the destination.
+- A pattern is one rule for all sources of a manifest. Merging different directory structures
+  is manual (the gap of A5 on the map).
+
+## Interfaces
+
+- Expr has no command and no interface layer. The user reaches it through `--where`, `facts
+  --key`, `--group-by`, `worklist --emit`, the `query` and the `output.pattern` of a manifest,
+  and `aliases.toml` in the Canon home.
+- The user documentation states the syntax in full: the reference pages on filters, patterns,
+  facts and built-in keys.
+- Expr gives its callers typed results (EXPR-D6), among them the selection and, for a report row,
+  its value, its printed form and its filter. The specification of `facts` states the
+  requirements on that filter.
+- Every component whose command takes a filter, a report key or a pattern uses expr.
+
+## Architecture decisions
+
+| Id | Decision | Rationale |
+|---|---|---|
+| EXPR-D1 | Evaluation accepts only a filter or a pattern that passed the type check. The type system enforces it: the type check is the only way to obtain the form that evaluation takes. | CANON-26 holds by construction. No caller can evaluate a text that was not checked. |
+| EXPR-D2 | To decide whether a value or a key is printed unquoted, expr asks the parser and the type check how they interpret the unquoted text. It keeps no list of the characters that need quotes. | A list beside the parser differs from it after the next change of the grammar. EXPR-Q1 holds by construction. |
+| EXPR-D3 | Expr gives its callers the stored facts for a pattern with the keys of EXPR-18 already left out. It does not offer the rule as a check that each caller applies. | A check that each caller must apply is omitted by one of them, and a stored fact then decides a destination. |
+| EXPR-D4 | Expr computes the base directory of `{scope.rel_path}` (CORE-9) once per run, where a manifest is written, and only from directories that scope resolution confirmed (CORE-7). The computation accepts neither the text of a manifest nor the path of a file. | Which root a path is under, and whether a recorded path is a file or a directory, are answered once, outside this computation. A file path taken as the base directory gives an empty relative path, and the entry gets the destination directory itself as its destination. |
+| EXPR-D5 | The sentences of a refusal and of the causes of EXPR-20, and the statement that a key is of mixed type with its `canon facts convert` command are composed in expr, not in the interface layer of the calling command. This deviates from CANON-C9, which puts text that only the screen shows in the interface layer. It deviates from CANON-C2 in one respect: expr lays out a problem, the text as entered with a mark under the position, and CANON-C2 gives the formatting of output to the interface layer. Expr writes nothing to the terminal: it returns the text, and the calling command prints it. The remedy for a source without a destination, beyond the filter of EXPR-20, stays with the calling command (EXPR-19, EXPR-D6). | Register, Expression facility: "A language rule is spoken exactly once, there; the rest of the engine consumes finished results, never re-derives a rule." The sentence depends on the position in the grammar and on the types, which only expr knows, so every command prints the same sentence for the same problem. |
+| EXPR-D6 | A caller decides by the typed results of expr, such as the cause of a source without a destination and whether a pattern uses `{scope.rel_path}`. It matches neither the spelling of a key nor the wording of a sentence, and it composes no filter text. | A missing scope and a missing fact have opposite remedies, and the caller must distinguish them. A caller that matches text holds a second copy of a rule of the language (register: Expression facility). |
