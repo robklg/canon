@@ -24,13 +24,15 @@ canon cluster generate --where 'geo.country=Netherlands' --dest /archive
 
 Multiple `--where` flags are combined with AND. See [Filters](../reference/filter.md) for the full syntax.
 
-**`--include`**: By default, query commands (`ls`, `facts`, `coverage`, `worklist`, `compare`) show sources from active source roots, hiding excluded and archived sources. Use `--include` to expand what you see:
+**`--include`**: By default, query commands (`ls`, `facts`, `coverage`, `worklist`) show sources from active source roots, hiding excluded and archived sources. Use `--include` to expand what you see:
 
 ```bash
 canon ls --include excluded          # Also show excluded sources
 canon ls --include archived          # Also show sources from archive roots
 canon facts --include all            # Show everything
 ```
+
+`compare` always compares both directories, on source roots and archive roots alike. It hides excluded sources only, and its `--include` accepts `excluded`.
 
 **`--allow`**: Commands that change state (`cluster generate`, `apply`, `import-facts`) skip certain sources by default (e.g., sources already in an archive). Use `--allow` to acknowledge you want to include them:
 
