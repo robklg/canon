@@ -174,7 +174,7 @@ column names rows of this map.
 | P4 | Whether Canon performs deletions or only observes them | T4, X7 |
 | DD1 | How scan establishes that the storage at the path of a root is the storage that the root was scanned on, and whether that check is a setting per root | G2, T4 |
 | DD2 | Where the receipt of a deletion goes when the directory of the root does not exist or cannot be written, and what an exclusion does when the ledger root cannot be written | T4, T2, R3 |
-| DD3 | What scan does when `--missing` names a path that exists | T4 |
+| DD3 | What scan does when `--missing` is given with a path that exists | T4 |
 | DD4 | Whether scan exits with a non-zero status when it skipped a target, or when the fixity check could not read a file | G2, K1 |
 | DD5 | What scan does when the database fails on the write for one entry: end the run, or skip the entry and continue | G2 |
 | DD6 | Whether a deletion and its receipt must survive a kill of the run together | G2, T4 |
@@ -184,7 +184,7 @@ column names rows of this map.
 | DD10 | What Canon does when a receipt file of the same name exists in the ledger directory, given that a decision id is unique within one index only and a root can outlive an index | K2, O3, R1, T2, T4 |
 | DD11 | Whether a resume in a moving transfer mode removes an origin that still stands once it has verified the destination, or leaves the origin and records that file as retained | R2, T4 |
 | DD12 | In which class a rebuild reports a decision whose receipt is readable and yields no rows, and how it reports an origin root of a receipt that matches no root in the index | K2 |
-| DD13 | What a rebuild does with a receipt that no decision in the index names, after a loss of the database or a restore of an older copy: whether it restores the decision and its rows | K2, O3 |
+| DD13 | What a rebuild does with a receipt that no decision in the index refers to, after a loss of the database or a restore of an older copy: whether it restores the decision and its rows | K2, O3 |
 | DD14 | What a copy does on a destination whose file system offers no synchronization: the copy fails, or Canon copies and states that the copy was not synchronized | R1, R2, L2 |
 | DD15 | Whether the user can exclude empty content by naming its hash. The product-level specification says an empty file is not excluded through its object; the user documentation gives the hash as the explicit way | T2 |
 

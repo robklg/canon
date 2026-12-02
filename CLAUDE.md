@@ -40,26 +40,26 @@ cargo fmt            # Format code
 | Id | Requirement |
 |---|---|
 | CANON-1 | When a command that takes a scope is given no path, Canon shall use the working directory as the scope if it is under a root, and all roots otherwise. Where `--global` is given, the scope is all roots. |
-| CANON-2 | If a path that names a scope is under no root, then Canon shall refuse the command. |
-| CANON-3 | If a path that names a scope lies below a root and has no known sources, then Canon shall refuse the command where none of the named paths has sources, and shall proceed with the other paths where at least one has. This does not apply to `scan`, which reads the disk, or to `trail`, which reads the history of a place. |
-| CANON-4 | If the scope that a command runs on differs from the scope that the user named, then Canon shall state each path it left out, before it shows a plan or asks for confirmation. A path that was left out never becomes part of the scope of a decision. |
+| CANON-2 | If a path given as a scope is under no root, then Canon shall refuse the command. |
+| CANON-3 | If a path given as a scope lies below a root and has no known sources, then Canon shall refuse the command where none of the given paths has sources, and shall proceed with the other paths where at least one has. This does not apply to `scan`, which reads the disk, or to `trail`, which reads the history of a place. |
+| CANON-4 | If the scope that a command runs on differs from the scope that the user gave, then Canon shall state each path it left out, before it shows a plan or asks for confirmation. A path that was left out never becomes part of the scope of a decision. |
 | CANON-5 | Canon shall resolve a path, given as an argument or recorded in a manifest, to the form that the index stores. It tries the path as written first, and after that its Unicode normalization forms, NFC and then NFD, because two spellings can be two different directories. Canon shall not rewrite stored paths. |
-| CANON-6 | Where a path names a location that the question of the command depends on (the two sides of `compare`, the scope and the preferred path of `exclude duplicates`, the reference of `survey --other`), Canon shall refuse the command if that location has no known sources. |
+| CANON-6 | A command requires some paths for its result: the two sides of `compare`, the scope and the preferred path of `exclude duplicates`, the reference of `survey --other`. If a required path has no known sources, then Canon shall refuse the command, also where other paths have sources and also where the path is a root. |
 
 ### Decisions and receipts
 
 | Id | Requirement |
 |---|---|
 | CANON-7 | Canon shall record a decision for every effectful command: the command, its scope, the time and the time zone, a status, a summary, and the reason where the user gave one. Maintenance of the index that changes no content (`ledger reindex`) records none. If the plan of a command holds no item, Canon shall record no decision. |
-| CANON-8 | The scope of a decision shall name a root and a path below it, for each place the command acted on. A decision with no such place has global scope. |
+| CANON-8 | The scope of a decision shall give a root and a path below it, for each place the command acted on. A decision with no such place has global scope. |
 | CANON-9 | When a decision gives sources a fate (archived, excluded, deleted) or restores an exclusion, Canon shall write a receipt that lists each source with the decision that it referenced before. A command that changes only notes or facts writes no receipt. |
 | CANON-10 | Canon shall place a receipt in the root where the effect of the action is: the destination archive root for `apply`, the source root that contained the file for a deletion, and the archive ledger root for an exclusion. The receipt of a deletion is never placed in another root, also where no archive root exists. |
 | CANON-11 | While the recording mode is `Records`, or `--no-receipt` is given under the mode `Full`, Canon shall record the decision and write no receipt. While the recording mode is `Off`, Canon shall record nothing. Where no archive root exists, Canon shall record an exclusion and write no receipt for it. |
 | CANON-12 | Canon shall set the status of a decision to `started` before the command acts, and to a terminal status (`completed`, `partial`, `interrupted`, `refused`) when the command ends. A decision keeps `started` only when the process ended without reaching its last step. |
-| CANON-13 | The decision reference of a source shall name the decision that last indexed it, created or relocated it in `apply`, excluded or restored it, or recorded it as deleted. A scan that finds a source modified, moved or unchanged shall leave the reference unchanged, and so shall a scan that finds an excluded source again. A source that `apply` copied from and left in place keeps its reference. |
+| CANON-13 | The decision reference of a source shall refer to the decision that last indexed it, created or relocated it in `apply`, excluded or restored it, or recorded it as deleted. A scan that finds a source modified, moved or unchanged shall leave the reference unchanged, and so shall a scan that finds an excluded source again. A source that `apply` copied from and left in place keeps its reference. |
 | CANON-14 | The summary that a command prints shall be the summary that its decision stores. |
 | CANON-15 | The receipts on disk are the record. Canon shall be able to rebuild what the index holds about past transfers from the receipts. |
-| CANON-16 | If a configuration value names a ledger root that is missing, suspended or not an archive root, then Canon shall use the default ledger root and shall not fail. |
+| CANON-16 | If the ledger root given in the configuration is missing, suspended or not an archive root, then Canon shall use the default ledger root and shall not fail. |
 | CANON-17 | When a command ends, its decision shall reference a receipt only if the receipt is on disk. When Canon shows a decision that has no receipt on disk, it shall say so. It shall give a reason for the missing receipt only where the decision itself records that reason, such as `--no-receipt` in its command line. It shall not infer a reason. |
 
 ### Interface
@@ -67,7 +67,7 @@ cargo fmt            # Format code
 | Id | Requirement |
 |---|---|
 | CANON-18 | An effectful command that takes a scope shall show the scope, the count and the count per root when it asks for confirmation. `--yes` skips the display and the question, and skips no check. |
-| CANON-19 | When a refusal is itself the answer to what the user asked (a root that is not ready for retirement, a place on a suspended root, a place that nothing records), Canon shall exit with a non-zero status and shall not print `Error:`. |
+| CANON-19 | When a command ends with a negative result and nothing failed (a root is not ready for retirement, a place is on a suspended root, nothing records a place), Canon shall state the result, exit with a non-zero status, and shall not print `Error:`. |
 | CANON-20 | `--include` shall only widen what a query command shows. `--allow` on an effectful command acknowledges a selection that is not the default. An acknowledgement applies to the invocation that needs it. |
 | CANON-21 | A report command shall print its scope on the standard output. A list command shall print its scope on the standard error stream when it is scoped. A mode that prints a bare stream of data shall print nothing else on the standard output. |
 | CANON-22 | `canon roots` and `canon roots list` shall behave identically. |

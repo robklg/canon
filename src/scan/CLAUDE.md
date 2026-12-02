@@ -56,7 +56,7 @@ Every requirement in this table has priority Must have.
 | SCAN-8 | When scan observes a file at a path that has no source, and a source with the same inode number is verified absent from its own path on the storage it was last observed on, and size, modification time and partial hash match, scan shall classify that source as moved. | G2 step 3 |
 | SCAN-9 | If a check of SCAN-8 fails, then scan shall classify the file as indexed and shall not change the path of the other source. | G2-3a |
 | SCAN-10 | When a complete walk did not find a file at the path of a present source under the target, scan shall record the source as deleted. | G2-SG2 |
-| SCAN-11 | When the user names a single file as the target and does not give `--missing`, scan shall record no deletion. | G2-MG3 |
+| SCAN-11 | When the user gives a single file as the target and does not give `--missing`, scan shall record no deletion. | G2-MG3 |
 | SCAN-12 | When scan records a deletion, scan shall record a decision, and shall write a receipt for the deletion in the root that contained the deleted source. | G2-SG2 |
 | SCAN-13 | When the user runs scan with `--missing` on a path that does not exist, scan shall record every present source at or under that path as deleted, without access to the directory tree. | T4 |
 | SCAN-14 | When the user runs scan without `--no-hash`, scan shall hash every present source under the target that has no content hash, and shall report the number of sources that remain unhashed. | G2-SG3 |
@@ -124,5 +124,5 @@ These requirements are not in force. The design shall not preclude them.
 | D4 | A deletion is inferred by set difference (present sources minus observed paths) over a complete walk, never per file. | A read error is not evidence of a deletion. |
 | D5 | A move passes three checks: the old path is verified absent on the same device; size, modification time and partial hash match; the candidate is validated again inside the write transaction, which closes the time-of-check to time-of-use window. | A false positive attaches the decision history of one source to a different file and cannot be detected later. A false negative is classified as indexed plus deleted and can be linked again through the receipts. Rule: the Physical-Identity Law. |
 | D6 | An inode number is a hint for candidate selection, never an identity. A device id is evidence that the volume is mounted. | Neither is stable across remounts. |
-| D7 | A single-file scan uses the same classification functions as the walk. | A named file gets the same classification as in a walk. |
+| D7 | A single-file scan uses the same classification functions as the walk. | A file given as the target gets the same classification as in a walk. |
 | D8 | Input validation precedes the decision record (fail-fast). | A decision exists only for a run that passed validation. |

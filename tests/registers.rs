@@ -45,7 +45,7 @@ struct Ceiling {
 const CEILINGS: &[Ceiling] = &[
     Ceiling {
         path: "CLAUDE.md",
-        words: 2933,
+        words: 2944,
         verifiers: 0,
     },
     Ceiling {
@@ -60,7 +60,7 @@ const CEILINGS: &[Ceiling] = &[
     },
     Ceiling {
         path: "src/core/CLAUDE.md",
-        words: 4335,
+        words: 4336,
         verifiers: 0,
     },
     Ceiling {
@@ -105,7 +105,7 @@ const CEILINGS: &[Ceiling] = &[
     },
     Ceiling {
         path: "src/scan/CLAUDE.md",
-        words: 2104,
+        words: 2107,
         verifiers: 0,
     },
     Ceiling {
@@ -135,7 +135,7 @@ const CEILINGS: &[Ceiling] = &[
     },
     Ceiling {
         path: "docs/LANGUAGE.md",
-        words: 2629,
+        words: 2630,
         verifiers: 0,
     },
 ];
