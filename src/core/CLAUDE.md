@@ -147,7 +147,7 @@ Every requirement in these tables has priority Must have.
 | Id | Constraint | Rationale |
 |---|---|---|
 | CORE-C1 | Core depends on no component. A test in core references no component. | Core is the base that every component relies on. It stops being that when it depends on one of them. |
-| CORE-C2 | Beyond the responsibilities that the product-level specification gives to core, core holds only code that two or more components each use to compute a result of their own. Code that one component uses is in that component. A finished result that one component computes and another uses stays in the component that computes it. | CANON-C6, CANON-C7: the owner of code is the component that needs it. |
+| CORE-C2 | Core holds code on one of three grounds: the product-level specification or this specification gives it to core; it is a primitive of database access (CANON-C7); or two or more components each use it to compute a result of their own. On the first two grounds the number of components that use the code does not decide. Other code that one component uses is in that component. A finished result that one component computes and another uses stays in the component that computes it. | CANON-C6, CANON-C7. The place of code follows what the code is, and the number of its users decides only where nothing else does. A rule that waits for a second user depends on someone who sees both users, and the separation of components makes that rare. |
 
 ## Known limitations (accepted risks)
 

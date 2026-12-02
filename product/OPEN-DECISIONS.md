@@ -14,8 +14,7 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 | # | Decision | Rows of the map |
 |---|---|---|
 | P4 | Whether Canon performs deletions or only observes them | T4, X7 |
-| DD2 | Where the receipt of a deletion goes when the directory of the root does not exist or cannot be written, and what an exclusion does when the ledger root cannot be written | T4, T2, R3 |
-| DD7 | Whether a decision records why no receipt was written | O3, R4 |
+| DD7 | Whether Canon records anything under the recording mode `Off`, where CANON-11 says that it records nothing | O3, R4 |
 
 ## `scan`
 
@@ -38,7 +37,6 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 | DD12 | In which class a rebuild reports a decision whose receipt is readable and yields no rows, and how it reports an origin root of a receipt that matches no root in the index | K2 |
 | DD13 | What a rebuild does with a receipt that no decision in the index refers to, after a loss of the database or a restore of an older copy: whether it restores the decision and its rows | K2, O3 |
 | DD14 | What a copy does on a destination whose file system offers no synchronization: the copy fails, or Canon copies and states that the copy was not synchronized | R1, R2, L2 |
-| DD15 | Whether the user can exclude empty content by giving its hash. The product-level specification says an empty file is not excluded through its object; the user documentation gives the hash as the explicit way | T2 |
 
 ## `compare`
 
