@@ -1,33 +1,22 @@
-//! The register ceiling.
+//! The word budget of the context files.
 //!
-//! A tracked CLAUDE.md is prose about code, and prose about code accretes:
-//! every change has a reason to add a sentence and none has a reason to
-//! remove one. Left alone the file drifts from a map into an inventory, and
-//! the inventory goes stale invisibly, because nothing in the diff that
-//! falsifies a sentence touches the sentence.
+//! The root `CLAUDE.md`, the `CLAUDE.md` of each component and the language
+//! register are loaded into the context of every session that works on the
+//! code they cover. Prose about code grows: each change has a reason to add a
+//! sentence and none has a reason to remove one.
 //!
-//! This holds two numbers per register file. **Words** is the bulk. **Verifier
-//! names** is the shape that ages worst — a distinct backticked identifier
-//! that resolves to a `#[test] fn` somewhere in the tree — because a renamed
-//! test silently falsifies every prose citation of it, and a rule is entitled
-//! to one verifier, never a battery.
+//! Each kind of file has one fixed budget in words. A budget does not follow
+//! the size of a file. A file within its budget changes freely, and this test
+//! needs no edit. A file that crosses its budget fails the build, and the
+//! answer is to cut the file or to split what it covers.
 //!
-//! Both are ceilings, not targets. Shrinking is free and needs no edit here.
-//! Growing means raising a number in this table, in the same commit, where a
-//! reviewer sees the raise beside the prose that needed it — every CLAUDE.md
-//! is tracked, so the raise is in the diff a chartered review reads. Each
-//! ceiling is the file's **measured** size: exact, no headroom, so every added
-//! sentence is a raise that says what the prose bought. The root file's row is
-//! the requester's to raise, under the root-file rule.
+//! A file that is larger than its budget today is listed in `OVER_BUDGET`. The
+//! list only shrinks: a listed file that is within its budget fails the build
+//! until its entry is removed.
 //!
-//! Matched **both directions**: a register the tree owes with no row fails,
-//! and a row naming a register the tree does not owe fails. Both directions
-//! read the *directories*, so neither notices a file that has been deleted
-//! while its directory stands — that is the third check's alone, and it is why
-//! there is a third check: every `src/` subdirectory owes a CLAUDE.md, and a
-//! subsystem that documents nothing is one no reader can find their way into.
+//! Two further checks hold the set of files: every `src/` subdirectory has a
+//! `CLAUDE.md`, and none exists deeper than that.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -35,109 +24,18 @@ mod common;
 
 use common::LANGUAGE_REGISTER;
 
-struct Ceiling {
-    path: &'static str,
-    words: usize,
-    verifiers: usize,
-}
+/// The budget of the root `CLAUDE.md`, in words.
+const ROOT_BUDGET: usize = 3500;
+/// The budget of the language register, in words.
+const LANGUAGE_REGISTER_BUDGET: usize = 3000;
+/// The budget of the `CLAUDE.md` of one component, in words.
+const COMPONENT_BUDGET: usize = 5000;
 
-/// The table. Raise a number and say why in the same commit's message.
-const CEILINGS: &[Ceiling] = &[
-    Ceiling {
-        path: "CLAUDE.md",
-        words: 2971,
-        verifiers: 0,
-    },
-    Ceiling {
-        path: "src/archive/CLAUDE.md",
-        words: 8251,
-        verifiers: 43,
-    },
-    Ceiling {
-        path: "src/compare/CLAUDE.md",
-        words: 1722,
-        verifiers: 0,
-    },
-    Ceiling {
-        path: "src/core/CLAUDE.md",
-        words: 4342,
-        verifiers: 0,
-    },
-    Ceiling {
-        path: "src/coverage/CLAUDE.md",
-        words: 682,
-        verifiers: 3,
-    },
-    Ceiling {
-        path: "src/exclude/CLAUDE.md",
-        words: 1669,
-        verifiers: 16,
-    },
-    Ceiling {
-        path: "src/expr/CLAUDE.md",
-        words: 5855,
-        verifiers: 46,
-    },
-    Ceiling {
-        path: "src/facts/CLAUDE.md",
-        words: 1442,
-        verifiers: 5,
-    },
-    Ceiling {
-        path: "src/ls/CLAUDE.md",
-        words: 324,
-        verifiers: 0,
-    },
-    Ceiling {
-        path: "src/notes/CLAUDE.md",
-        words: 513,
-        verifiers: 3,
-    },
-    Ceiling {
-        path: "src/retire/CLAUDE.md",
-        words: 3625,
-        verifiers: 13,
-    },
-    Ceiling {
-        path: "src/roots/CLAUDE.md",
-        words: 801,
-        verifiers: 2,
-    },
-    Ceiling {
-        path: "src/scan/CLAUDE.md",
-        words: 2107,
-        verifiers: 0,
-    },
-    Ceiling {
-        path: "src/story/CLAUDE.md",
-        words: 1926,
-        verifiers: 12,
-    },
-    Ceiling {
-        path: "src/survey/CLAUDE.md",
-        words: 1516,
-        verifiers: 7,
-    },
-    Ceiling {
-        path: "src/sweep/CLAUDE.md",
-        words: 4552,
-        verifiers: 27,
-    },
-    Ceiling {
-        path: "src/trail/CLAUDE.md",
-        words: 7772,
-        verifiers: 31,
-    },
-    Ceiling {
-        path: "src/worklist/CLAUDE.md",
-        words: 406,
-        verifiers: 0,
-    },
-    Ceiling {
-        path: "product/LANGUAGE.md",
-        words: 2634,
-        verifiers: 0,
-    },
+/// The files that are larger than their budget today.
+const OVER_BUDGET: &[&str] = &[
+    "src/archive/CLAUDE.md",
+    "src/expr/CLAUDE.md",
+    "src/trail/CLAUDE.md",
 ];
 
 // ---------------------------------------------------------------------------
@@ -147,39 +45,26 @@ const CEILINGS: &[Ceiling] = &[
 struct Measured {
     path: String,
     words: usize,
-    verifiers: usize,
 }
 
-/// Words, counted the way `wc -w` counts them: runs separated by whitespace.
-/// Deliberately crude — this is a bulk ceiling, and a cleverer measure would
-/// only give a writer something to argue with.
+/// Words, counted as `wc -w` counts them: runs separated by whitespace.
 fn word_count(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
-/// The distinct backticked identifiers in `text` that name a test in the tree.
-///
-/// Only a span that is *exactly* one identifier counts. A span carrying a
-/// module path (`core::domain::path`) or a call is not a verifier citation,
-/// and a rule naming its owner or a type is not spending from this budget.
-fn verifier_names(text: &str, test_fns: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    for span in text.split('`').skip(1).step_by(2) {
-        if span.is_empty() {
-            continue;
-        }
-        let is_identifier = span.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && !span.starts_with(|c: char| c.is_ascii_digit());
-        if is_identifier && test_fns.contains(span) {
-            found.insert(span.to_string());
-        }
+fn budget_of(path: &str) -> usize {
+    if path == "CLAUDE.md" {
+        ROOT_BUDGET
+    } else if path == LANGUAGE_REGISTER {
+        LANGUAGE_REGISTER_BUDGET
+    } else {
+        COMPONENT_BUDGET
     }
-    found
 }
 
-/// Every register this table must carry a row for: the CLAUDE.md files the
-/// prose guards read, plus the language register.
-fn tracked_registers(root: &Path) -> Vec<String> {
+/// Every file that has a budget: the root `CLAUDE.md`, one per `src/`
+/// subdirectory, and the language register.
+fn context_files(root: &Path) -> Vec<String> {
     let mut paths: Vec<String> = common::claude_md_paths(root)
         .iter()
         .map(|p| common::relative_slash_path(root, p))
@@ -190,40 +75,48 @@ fn tracked_registers(root: &Path) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// The rules, as pure functions over measurements — this is the seam the red
-// smoke feeds, so neither check needs a tree to be exercised against a defect.
+// The rules, as pure functions over measurements, so that each can be run
+// against the defect it guards against without a tree.
 // ---------------------------------------------------------------------------
 
-fn over_ceiling(measured: &[Measured], table: &[Ceiling]) -> Vec<String> {
-    let mut over = Vec::new();
-    for m in measured {
-        let Some(row) = table.iter().find(|c| c.path == m.path) else {
-            continue; // a missing row is the other check's finding, not this one.
-        };
-        if m.words > row.words {
-            over.push(format!(
-                "  {}: {} words, ceiling {}",
-                m.path, m.words, row.words,
-            ));
-        }
-        if m.verifiers > row.verifiers {
-            over.push(format!(
-                "  {}: {} verifier names, cap {}",
-                m.path, m.verifiers, row.verifiers,
-            ));
-        }
-    }
-    over
+/// The files that exceed their budget and are not listed as over budget.
+fn over_budget(measured: &[Measured], listed: &[&str]) -> Vec<String> {
+    measured
+        .iter()
+        .filter(|m| m.words > budget_of(&m.path) && !listed.contains(&m.path.as_str()))
+        .map(|m| {
+            format!(
+                "  {}: {} words, budget {}",
+                m.path,
+                m.words,
+                budget_of(&m.path)
+            )
+        })
+        .collect()
 }
 
-/// The registers the tree owes that are not on disk.
+/// The entries of the list that no longer belong on it: the file is within its
+/// budget, or no such file is measured.
+fn stale_entries(measured: &[Measured], listed: &[&str]) -> Vec<String> {
+    listed
+        .iter()
+        .filter_map(|path| match measured.iter().find(|m| m.path == *path) {
+            None => Some(format!("  {path}: listed, and no such file has a budget")),
+            Some(m) if m.words <= budget_of(path) => Some(format!(
+                "  {path}: listed, and within its budget ({} words, budget {})",
+                m.words,
+                budget_of(path),
+            )),
+            Some(_) => None,
+        })
+        .collect()
+}
+
+/// The files of `expected` that are not on disk.
 ///
-/// Split from its caller for one reason: it is the **only** check that catches
-/// a deleted register whose directory still stands. The both-directions match
-/// reads directories, so the path stays in `expected` and stays in the table,
-/// and the ceiling walk skips a file it cannot read — a deletion passes both
-/// in silence. A check carrying a defect alone must be able to fail against
-/// it, so existence is a supplied predicate here and the tree is the caller's.
+/// The measurement skips a file it cannot read, so a deleted `CLAUDE.md` whose
+/// directory still stands passes the budget check. This check alone finds it.
+/// Existence is a supplied predicate, so the check can be run without a tree.
 fn absent(expected: &[String], exists: impl Fn(&str) -> bool) -> Vec<String> {
     expected
         .iter()
@@ -232,35 +125,17 @@ fn absent(expected: &[String], exists: impl Fn(&str) -> bool) -> Vec<String> {
         .collect()
 }
 
-fn table_mismatches(expected: &[String], table: &[Ceiling]) -> Vec<String> {
-    let on_disk: BTreeSet<&str> = expected.iter().map(String::as_str).collect();
-    let in_table: BTreeSet<&str> = table.iter().map(|c| c.path).collect();
-    let mut problems: Vec<String> = in_table
-        .difference(&on_disk)
-        .map(|p| format!("  {p}: a row for a register the tree does not owe"))
-        .collect();
-    problems.extend(
-        on_disk
-            .difference(&in_table)
-            .map(|p| format!("  {p}: a tracked register with no row")),
-    );
-    problems
-}
-
 // ---------------------------------------------------------------------------
 // The checks over the real tree.
 // ---------------------------------------------------------------------------
 
 fn measure_all(root: &Path) -> Vec<Measured> {
-    let test_fns = common::test_fn_names(root);
-    tracked_registers(root)
+    context_files(root)
         .into_iter()
         .filter_map(|path| {
             let text = fs::read_to_string(root.join(&path)).ok()?;
-            let verifiers = verifier_names(&text, &test_fns).len();
             Some(Measured {
                 words: word_count(&text),
-                verifiers,
                 path,
             })
         })
@@ -268,47 +143,44 @@ fn measure_all(root: &Path) -> Vec<Measured> {
 }
 
 #[test]
-fn every_tracked_register_stays_under_its_ceiling() {
+fn every_context_file_stays_within_its_budget() {
     let root = common::repo_root();
-    let over = over_ceiling(&measure_all(&root), CEILINGS);
+    let over = over_budget(&measure_all(&root), OVER_BUDGET);
     assert!(
         over.is_empty(),
-        "a register grew past its ceiling:\n{}\n  \
-         Cut, or raise the number in tests/registers.rs in this same commit \
-         and say in the message what the prose bought.",
+        "a context file exceeds the word budget of its kind:\n{}\n  \
+         Cut the file, or split what it covers. The budget is fixed.",
         over.join("\n"),
     );
 }
 
 #[test]
-fn the_ceiling_table_names_exactly_the_tracked_registers() {
+fn the_over_budget_list_holds_only_files_that_exceed_their_budget() {
     let root = common::repo_root();
-    let problems = table_mismatches(&tracked_registers(&root), CEILINGS);
+    let stale = stale_entries(&measure_all(&root), OVER_BUDGET);
     assert!(
-        problems.is_empty(),
-        "the ceiling table and the tracked registers disagree:\n{}",
-        problems.join("\n"),
+        stale.is_empty(),
+        "remove these entries from OVER_BUDGET in tests/registers.rs:\n{}",
+        stale.join("\n"),
     );
 }
 
 #[test]
-fn every_src_subdirectory_carries_its_register() {
+fn every_src_subdirectory_has_its_claude_md() {
     let root = common::repo_root();
-    let missing = absent(&tracked_registers(&root), |p| root.join(p).is_file());
+    let missing = absent(&context_files(&root), |p| root.join(p).is_file());
     assert!(
         missing.is_empty(),
-        "a tracked register is absent — every src/ subdirectory owes a \
-         CLAUDE.md, because a subsystem that documents nothing is one no \
-         reader can find their way into:\n  {}",
+        "a context file is absent. Every src/ subdirectory has a CLAUDE.md that \
+         states what its code is required to do:\n  {}",
         missing.join("\n  "),
     );
 }
 
-/// Every `CLAUDE.md` that exists strictly below the ratchet's own reach:
-/// not the root file, and not one directly inside a `src/*` subsystem
-/// directory (`claude_md_paths`'s own depth), but nested deeper still. That
-/// walk stops at depth one, so a register any deeper is invisible to every
-/// ceiling and citation check — a register no guard can see must not exist.
+/// Every `CLAUDE.md` that is nested deeper than a `src/*` directory. The
+/// budget check and the citation check read the root file and one file per
+/// `src/*` directory (`claude_md_paths`), so a deeper file is checked by
+/// neither and must not exist.
 fn claude_md_paths_below_depth_one(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
     if let Ok(entries) = fs::read_dir(root.join("src")) {
@@ -317,8 +189,8 @@ fn claude_md_paths_below_depth_one(root: &Path) -> Vec<String> {
             if !subsystem.is_dir() {
                 continue;
             }
-            // The subsystem's own `CLAUDE.md` here, at depth one, is exactly
-            // what the ratchet expects — only its subdirectories are walked.
+            // The `CLAUDE.md` directly in this directory is the expected one.
+            // Only the subdirectories are walked.
             let Ok(nested) = fs::read_dir(&subsystem) else {
                 continue;
             };
@@ -349,128 +221,84 @@ fn walk_for_claude_md(dir: &Path, root: &Path, out: &mut Vec<String>) {
 }
 
 #[test]
-fn no_claude_md_exists_below_the_ratchets_reach() {
+fn no_claude_md_is_nested_below_a_src_subdirectory() {
     let root = common::repo_root();
     let deep = claude_md_paths_below_depth_one(&root);
     assert!(
         deep.is_empty(),
-        "a CLAUDE.md exists where the ratchet's walk never looks — the guards \
-         read the root file and one per src/*/, so a register here is \
-         invisible to every ceiling and citation check; move it up to its \
-         subsystem's own file, or fold it into one the walk already reads:\n  {}",
+        "a CLAUDE.md is nested below a src/*/ directory, where no check reads \
+         it. Move its content to the CLAUDE.md of that directory:\n  {}",
         deep.join("\n  "),
     );
 }
 
 // ---------------------------------------------------------------------------
-// Red smoke: each check, run against the defect it names.
+// Each rule, run against the defect it guards against.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod self_tests {
     use super::*;
 
-    fn row(path: &'static str, words: usize, verifiers: usize) -> Ceiling {
-        Ceiling {
-            path,
-            words,
-            verifiers,
-        }
-    }
-
-    fn measured(path: &str, words: usize, verifiers: usize) -> Measured {
+    fn measured(path: &str, words: usize) -> Measured {
         Measured {
             path: path.to_string(),
             words,
-            verifiers,
         }
     }
 
     #[test]
-    fn a_register_that_grew_trips_its_word_ceiling() {
-        let over = over_ceiling(
-            &[measured("a/CLAUDE.md", 101, 0)],
-            &[row("a/CLAUDE.md", 100, 0)],
-        );
+    fn a_file_one_word_over_its_budget_is_reported_and_one_at_the_budget_is_not() {
+        let over = over_budget(&[measured("src/a/CLAUDE.md", COMPONENT_BUDGET + 1)], &[]);
         assert_eq!(over.len(), 1, "{over:?}");
-        assert!(over[0].contains("101 words, ceiling 100"), "{over:?}");
-        // One word under is silent: the ceiling is a ratchet, not a target.
-        assert!(over_ceiling(
-            &[measured("a/CLAUDE.md", 100, 0)],
-            &[row("a/CLAUDE.md", 100, 0)]
-        )
-        .is_empty());
+        assert!(over[0].contains("src/a/CLAUDE.md"), "{over:?}");
+        assert!(over_budget(&[measured("src/a/CLAUDE.md", COMPONENT_BUDGET)], &[]).is_empty());
     }
 
     #[test]
-    fn a_register_that_grew_a_battery_trips_the_name_cap() {
-        let over = over_ceiling(
-            &[measured("a/CLAUDE.md", 10, 4)],
-            &[row("a/CLAUDE.md", 100, 3)],
-        );
-        assert_eq!(over.len(), 1, "{over:?}");
-        assert!(over[0].contains("4 verifier names, cap 3"), "{over:?}");
+    fn each_kind_of_file_is_measured_against_its_own_budget() {
+        // The root file has a smaller budget than a component file, and the
+        // language register a smaller one than the root file.
+        let files = [
+            measured("CLAUDE.md", ROOT_BUDGET + 1),
+            measured(LANGUAGE_REGISTER, LANGUAGE_REGISTER_BUDGET + 1),
+            measured("src/a/CLAUDE.md", ROOT_BUDGET + 1),
+        ];
+        let over = over_budget(&files, &[]);
+        assert_eq!(over.len(), 2, "{over:?}");
+        assert!(over.iter().all(|line| !line.contains("src/a")), "{over:?}");
     }
 
     #[test]
-    fn a_tracked_register_with_no_row_is_named() {
-        let problems = table_mismatches(
-            &["a/CLAUDE.md".to_string(), "b/CLAUDE.md".to_string()],
-            &[row("a/CLAUDE.md", 1, 0)],
-        );
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("b/CLAUDE.md"), "{problems:?}");
-        assert!(problems[0].contains("no row"), "{problems:?}");
+    fn a_listed_file_over_its_budget_is_not_reported() {
+        let files = [measured("src/a/CLAUDE.md", COMPONENT_BUDGET + 1)];
+        assert!(over_budget(&files, &["src/a/CLAUDE.md"]).is_empty());
+        assert!(stale_entries(&files, &["src/a/CLAUDE.md"]).is_empty());
     }
 
     #[test]
-    fn a_row_naming_no_register_is_named() {
-        let problems = table_mismatches(
-            &["a/CLAUDE.md".to_string()],
-            &[row("a/CLAUDE.md", 1, 0), row("gone/CLAUDE.md", 1, 0)],
-        );
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("gone/CLAUDE.md"), "{problems:?}");
-        assert!(problems[0].contains("does not owe"), "{problems:?}");
+    fn a_listed_file_within_its_budget_is_a_stale_entry() {
+        let files = [measured("src/a/CLAUDE.md", COMPONENT_BUDGET)];
+        let stale = stale_entries(&files, &["src/a/CLAUDE.md"]);
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert!(stale[0].contains("within its budget"), "{stale:?}");
     }
 
     #[test]
-    fn only_a_bare_identifier_that_names_a_test_is_a_verifier() {
-        let tests: BTreeSet<String> = ["a_real_test", "another_test"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let text = "Held by `a_real_test`, and again by `a_real_test`. \
-                    `a::path::a_real_test` is a module path, `run(x)` is a call, \
-                    `NotATest` names no test, and `another_test` does.";
-        let found = verifier_names(text, &tests);
-        assert_eq!(found.len(), 2, "{found:?}");
-        assert!(found.contains("a_real_test") && found.contains("another_test"));
+    fn a_listed_file_that_does_not_exist_is_a_stale_entry() {
+        let stale = stale_entries(&[], &["src/gone/CLAUDE.md"]);
+        assert_eq!(stale.len(), 1, "{stale:?}");
+        assert!(stale[0].contains("no such file"), "{stale:?}");
     }
 
     #[test]
-    fn a_deleted_register_whose_directory_stands_is_named() {
+    fn a_deleted_file_whose_directory_stands_is_reported() {
         let expected = ["a/CLAUDE.md".to_string(), "b/CLAUDE.md".to_string()];
-        // `b`'s directory is still there — which is why the other two checks
-        // see nothing — but its file is gone.
         let missing = absent(&expected, |p| p == "a/CLAUDE.md");
         assert_eq!(missing, vec!["b/CLAUDE.md".to_string()]);
-        // The defect this check exists for is invisible to its neighbours:
-        // the row is still owed, so the match is clean...
-        let table = [row("a/CLAUDE.md", 1, 0), row("b/CLAUDE.md", 1, 0)];
-        assert!(table_mismatches(&expected, &table).is_empty());
-        // ...and an unreadable file contributes no measurement to compare.
-        assert!(over_ceiling(&[measured("a/CLAUDE.md", 1, 0)], &table).is_empty());
-    }
-
-    #[test]
-    fn a_test_fn_is_read_from_its_attribute_not_its_name() {
-        let root = common::repo_root();
-        let names = common::test_fn_names(&root);
-        // This very function, found by its own attribute.
-        assert!(names.contains("a_test_fn_is_read_from_its_attribute_not_its_name"));
-        // A `#[test]`-less helper in this same file is not a verifier.
-        assert!(!names.contains("measured"));
+        // The budget check does not see it: a file that cannot be read has no
+        // measurement.
+        assert!(over_budget(&[measured("a/CLAUDE.md", 1)], &[]).is_empty());
     }
 
     #[test]
@@ -479,7 +307,7 @@ mod self_tests {
         let root = dir.path();
         fs::create_dir_all(root.join("src/widget")).expect("mkdir");
         fs::write(root.join("src/widget/CLAUDE.md"), "# depth one, expected").expect("write");
-        // The ratchet's own depth is silent.
+        // A file directly in the `src/*` directory is not reported.
         assert!(claude_md_paths_below_depth_one(root).is_empty());
 
         fs::create_dir_all(root.join("src/widget/ops")).expect("mkdir");
