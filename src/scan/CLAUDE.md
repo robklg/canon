@@ -13,7 +13,7 @@ Scan indexes the directory tree under a root. It observes the regular files, com
 the index, and records each transition: indexed, modified, moved, deleted. Every other command
 reads the index. The user relies on the index when deleting files and retiring a root.
 
-Scan realizes the user tasks G1, G2, G5, G6 and K1 of the user story map (`docs/MAP.md`).
+Scan realizes the user tasks G1, G2, G5, G6 and K1 of the user story map (`product/MAP.md`).
 
 Terms used on this page:
 

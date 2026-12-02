@@ -213,7 +213,7 @@ fn check_comment_citations(display_path: &str, text: &str, universe: &Universe) 
 
 /// The same citation shapes, read from a register's own prose rather than
 /// from a code comment — a register has no `//` to isolate a comment from
-/// code, so every line is candidate text. `docs/LANGUAGE.md` is the one
+/// code, so every line is candidate text. `product/LANGUAGE.md` is the one
 /// register that carries this shape by design (its `realized-by:` pointers),
 /// which is why this check exists rather than folding registers into
 /// `check_comment_citations`'s corpus of `.rs` files.
@@ -524,7 +524,7 @@ fn comment_citations_resolve() {
     );
 }
 
-/// `docs/LANGUAGE.md` is a register like the CLAUDE.md files, and it carries
+/// `product/LANGUAGE.md` is a register like the CLAUDE.md files, and it carries
 /// the same kind of citation (its `realized-by:` pointers) even though it
 /// carries no `//` comment marker to isolate it with. Widened onto the
 /// citation walk rather than left to age with no staleness check at all.
@@ -711,7 +711,7 @@ mod self_tests {
     #[test]
     fn register_prose_is_scanned_without_a_comment_marker() {
         // A register has no `//`, so a citation must be found in a plain
-        // prose line — the shape `docs/LANGUAGE.md`'s `realized-by:` lines
+        // prose line — the shape `product/LANGUAGE.md`'s `realized-by:` lines
         // take — or the widened walk is a no-op.
         let text = "realized-by: `archive::ops::plan`.\n";
         let v = check_register_prose_citations("LANGUAGE.md", text, &universe());

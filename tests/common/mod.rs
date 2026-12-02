@@ -377,7 +377,7 @@ pub fn test_fn_names(root: &Path) -> BTreeSet<String> {
 /// a CLAUDE.md and so is not returned by `claude_md_paths` below; it carries
 /// code pointers by design (its `realized-by:` lines), which is exactly what
 /// the citation walk exists to keep honest.
-pub const LANGUAGE_REGISTER: &str = "docs/LANGUAGE.md";
+pub const LANGUAGE_REGISTER: &str = "product/LANGUAGE.md";
 
 /// Every CLAUDE.md the guards read: the root file, then one per `src/`
 /// subdirectory. These files are tracked, and every `src/` subdirectory owes

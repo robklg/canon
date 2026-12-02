@@ -15,13 +15,15 @@ Canon is a command-line tool that organizes a large media library, scattered ove
 devices, into one archive. It indexes files, identifies their content by hash, keeps metadata
 about them, and records every operation that changes something.
 
-- What the user does with Canon: the user story map, `docs/MAP.md`.
+- What the user does with Canon: the user story map, `product/MAP.md`.
+- What the product owner has not decided yet: the open design decisions,
+  `product/OPEN-DECISIONS.md`. Until a decision is made, the requirements in force hold.
 - The domain terms: the language register, imported below. Where a definition there states what
   Canon does, it is a product-level requirement, and this file does not repeat it. This holds in
   particular for Suspension, Contentless, Standing, Transition, Decision, Receipt and Retirement.
-- The wording of every sentence a user reads: `docs/STYLE.md`.
+- The wording of every sentence a user reads: `product/STYLE.md`.
 
-@docs/LANGUAGE.md
+@product/LANGUAGE.md
 
 ## Build commands
 

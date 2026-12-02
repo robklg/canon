@@ -15,7 +15,7 @@ names. Neither directory is the subject; both are treated alike. Compare is a qu
 reads the index, changes nothing and records no decision. The user relies on the result when
 excluding or deleting one of the two directories.
 
-Compare realizes the user task T5 of the user story map (`docs/MAP.md`).
+Compare realizes the user task T5 of the user story map (`product/MAP.md`).
 
 Terms used on this page:
 

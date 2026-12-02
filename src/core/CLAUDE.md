@@ -13,7 +13,7 @@ Core is the shared base that every component uses. It is no component and has no
 provides the domain types (root, source, object, fact, value, standing), the shared database
 access, the recording of decisions and receipts, scope resolution, and filesystem access.
 
-Core realizes no user task of the user story map (`docs/MAP.md`) alone. The functions of these
+Core realizes no user task of the user story map (`product/MAP.md`) alone. The functions of these
 user tasks rest on it:
 
 - scope resolution: every user task whose command takes a scope or reads a manifest, among them

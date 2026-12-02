@@ -5,7 +5,7 @@ tasks. Each user task is written as a job story (Klement): situation, motivation
 outcome. A user journey is a sequence of user tasks toward one goal.
 
 **Support** of a user task, by fit–gap analysis: `fit` · `partial fit` · `gap`. The column
-**Defect** states what is missing or wrong. "Low discoverability" means that the function exists
+**Gap** states what Canon does not offer for the user task. "Low discoverability" means that the function exists
 and the user does not find it. Delivery status (planned, in progress) is not kept on the map.
 
 **Criticality** of a user task, by the consequence of a failure of the function that realizes it:
@@ -51,7 +51,7 @@ paths are examples.
 
 ### Gather
 
-| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Defect |
+| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Gap |
 |---|---|---|---|---|---|---|---|
 | G1 | A directory is not yet a root | Add it as a root and index it | Its sources are available | `scan --add` | high | fit | |
 | G2 | Files changed under a root | Update the index | Each changed source has its transition recorded: modified, moved or deleted | `scan`, `scan --missing` | high | partial fit | The walk is not resumable |
@@ -62,14 +62,14 @@ paths are examples.
 
 ### Discover
 
-| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Defect |
+| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Gap |
 |---|---|---|---|---|---|---|---|
 | D1 | The user has not examined a location | List and filter its sources | The user has the list of sources that match | `ls`, `facts` | medium | fit | |
 | D2 | The user does not know which fact keys exist | List the keys and the distribution of their values | The user has the keys and values needed to write filters | `facts` | low | partial fit | Values of several keys for one source: low discoverability. Values cannot be sorted |
 
 ### Orient
 
-| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Defect |
+| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Gap |
 |---|---|---|---|---|---|---|---|
 | O1 | The user is at a location they have not examined | See what it contains and which other locations share its content | The user chooses to assemble it, exclude it or leave it | `survey` | high | partial fit | Related locations are found by shared objects only, not by facts |
 | O2 | The user notices something they cannot act on now | Add a note at the location | The note is shown when the user returns to the location | `note` | low | fit | |
@@ -81,7 +81,7 @@ paths are examples.
 Assembly as a whole has no fixed sequence: the user decides what belongs to a collection during
 the work. It is opportunity P1. The user tasks below are the ones with a defined form.
 
-| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Defect |
+| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Gap |
 |---|---|---|---|---|---|---|---|
 | A1 | The user has a selection | See which other locations hold related content | The user has the list of related locations | `survey --affinity` | medium | fit | |
 | A2 | New content relates to a collection that is already archived | See what is archived and the reasons recorded for its arrangement | The user extends the collection in its existing arrangement | `survey`, `trail` | medium | partial fit | The recorded reasons are not shown at this task |
@@ -91,7 +91,7 @@ the work. It is opportunity P1. The user tasks below are the ones with a defined
 
 ### Archive
 
-| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Defect |
+| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Gap |
 |---|---|---|---|---|---|---|---|
 | R1 | A selection is ready to archive | Generate and review the manifest, then apply it | The content is in its canonical home | `cluster generate`, `apply` | high | fit | |
 | R2 | An apply terminated abnormally | Resume it | The apply completes without manual repair | `apply --resume` | high | fit | |
@@ -102,7 +102,7 @@ the work. It is opportunity P1. The user tasks below are the ones with a defined
 
 ### Triage
 
-| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Defect |
+| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Gap |
 |---|---|---|---|---|---|---|---|
 | T1 | The user does not know where to work next | Get the reduction opportunities ranked | The user works on the largest reduction opportunity | `sweep` | medium | fit | No function leads from a sweep entry to the action (X2) |
 | T2 | Content is not worth keeping | Exclude it | The content is excluded, with a decision | `exclude` | high | fit | |
@@ -112,7 +112,7 @@ the work. It is opportunity P1. The user tasks below are the ones with a defined
 
 ### Retire
 
-| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Defect |
+| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Gap |
 |---|---|---|---|---|---|---|---|
 | L1 | A root appears to have no unresolved content | See what is unresolved on it | The user resolves the rest or judges the root resolved | `roots retire --dry-run`, `roots story` | high | partial fit | No drill-down from a count in the readiness review to its sources (X4) |
 | L2 | The user judges a root resolved | Retire it | The book (the bound record of the root) is on the shelf in the archive, and the root is removed from the index | `roots retire`, `roots retired` | high | fit | |
@@ -121,7 +121,7 @@ the work. It is opportunity P1. The user tasks below are the ones with a defined
 
 ### Preserve
 
-| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Defect |
+| # | Situation | Motivation | Expected outcome | Realized by | Criticality | Support | Gap |
 |---|---|---|---|---|---|---|---|
 | K1 | The archive is stored for years | Run a fixity check | Silent data corruption is detected | `scan --verify` | high | fit | |
 | K2 | The index of past applies is missing or has only coarse rows | Rebuild it from the apply receipts | The trail shows the origin and destination directories of each apply | `ledger reindex` | medium | fit | |
@@ -165,32 +165,8 @@ vision: the universe is resolved. An opportunity is a user need with no known ad
 | P5 | The user cannot change the arrangement of archived content | R5, J4 | None. Done once manually |
 | P6 | The user cannot see progress on the whole universe | L3, O4 | Coverage and the list of retired roots show part of it |
 
-Open design decisions. Each is a question about what Canon ought to do that no requirement
-settles. The requirements in force stay in force until the product owner decides. The last
-column lists rows of this map.
-
-| # | Decision | User tasks on this map |
-|---|---|---|
-| P4 | Whether Canon performs deletions or only observes them | T4, X7 |
-| DD1 | How scan establishes that the storage at the path of a root is the storage that the root was scanned on, and whether that check is a setting per root | G2, T4 |
-| DD2 | Where the receipt of a deletion goes when the directory of the root does not exist or cannot be written, and what an exclusion does when the ledger root cannot be written | T4, T2, R3 |
-| DD3 | What scan does when `--missing` is given with a path that exists | T4 |
-| DD4 | Whether scan exits with a non-zero status when it skipped a target, or when the fixity check could not read a file | G2, K1 |
-| DD5 | What scan does when the database fails on the write for one entry: end the run, or skip the entry and continue | G2 |
-| DD6 | Whether a deletion and its receipt must survive a kill of the run together | G2, T4 |
-| DD7 | Whether a decision records why no receipt was written | O3, R4 |
-| DD8 | Whether a decision keeps `started` when the process reached its last step and could not write the terminal status | O3, R2 |
-| DD9 | What scope a command with no path gets when Canon cannot determine the working directory: all roots, also for an effectful command, or a refusal | D1, T2, L4 |
-| DD10 | What Canon does when a receipt file of the same name exists in the ledger directory, given that a decision id is unique within one index only and a root can outlive an index | K2, O3, R1, T2, T4 |
-| DD11 | Whether a resume in a moving transfer mode removes an origin that still stands once it has verified the destination, or leaves the origin and records that file as retained | R2, T4 |
-| DD12 | In which class a rebuild reports a decision whose receipt is readable and yields no rows, and how it reports an origin root of a receipt that matches no root in the index | K2 |
-| DD13 | What a rebuild does with a receipt that no decision in the index refers to, after a loss of the database or a restore of an older copy: whether it restores the decision and its rows | K2, O3 |
-| DD14 | What a copy does on a destination whose file system offers no synchronization: the copy fails, or Canon copies and states that the copy was not synchronized | R1, R2, L2 |
-| DD15 | Whether the user can exclude empty content by giving its hash. The product-level specification says an empty file is not excluded through its object; the user documentation gives the hash as the explicit way | T2 |
-| DD16 | Which exit status `compare` gives when no object is only in one side and it left out sources that have no content hash, and how a script tells "the sides differ" from "compare refused or failed" | T5, T4 |
-| DD17 | Whether `compare` refuses, or states, two sides of which one is the same as the other or lies under it | T5, T2, T4 |
-| DD18 | Whether `compare` always states how many excluded sources it left out of a side, or only when the filter asks for excluded sources | T5 |
-| DD19 | Whether `compare` states the empty sources and the sources without a content hash that it left out per side, and whether it prints them on the standard output with the counts or on the standard error stream | T5 |
+The open design decisions are in `OPEN-DECISIONS.md`. Each row there lists the user tasks of this
+map that it concerns.
 
 ## Open questions
 
