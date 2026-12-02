@@ -5,7 +5,7 @@ tasks. Each user task is written as a job story (Klement): situation, motivation
 outcome. A user journey is a sequence of user tasks toward one goal.
 
 **Support** of a user task, by fit–gap analysis: `fit` · `partial fit` · `gap`. The column
-**Defect** names what is missing or wrong. "Low discoverability" means that the function exists
+**Defect** states what is missing or wrong. "Low discoverability" means that the function exists
 and the user does not find it. Delivery status (planned, in progress) is not kept on the map.
 
 **Criticality** of a user task, by the consequence of a failure of the function that realizes it:
@@ -167,7 +167,7 @@ vision: the universe is resolved. An opportunity is a user need with no known ad
 
 Open design decisions. Each is a question about what Canon ought to do that no requirement
 settles. The requirements in force stay in force until the product owner decides. The last
-column names rows of this map.
+column lists rows of this map.
 
 | # | Decision | User tasks on this map |
 |---|---|---|

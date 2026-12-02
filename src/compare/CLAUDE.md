@@ -85,7 +85,8 @@ the user runs `canon compare`.
 - 1a. The user gives one path: the working directory is side A, and step 2 checks it like a
   side given as a path.
 - 1b. The user gives `--include excluded`: step 3 includes excluded sources.
-- 2a. Canon cannot interpret the filter: Canon refuses it by name (CANON-26).
+- 2a. Canon cannot interpret the filter: Canon refuses the command and states the value that
+  it cannot interpret (CANON-26).
 - 2b. A side is under no root, or has no known sources: Canon refuses the command (CANON-2,
   CANON-6).
 - 2c. A side is on a suspended root: Canon refuses the command, and says which root is
