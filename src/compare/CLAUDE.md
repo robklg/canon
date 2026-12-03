@@ -82,8 +82,8 @@ the user runs `canon compare`.
 
 **Extensions**:
 
-- 1a. The user gives one path: the working directory is side A, and step 2 checks it like a
-  side given as a path.
+- 1a. The user gives one path: the working directory is side A. Step 2 checks the working
+  directory like a side given as a path.
 - 1b. The user gives `--include excluded`: step 3 includes excluded sources.
 - 2a. Canon cannot interpret the filter: Canon refuses the command and states the value that
   it cannot interpret (CANON-26).
@@ -93,8 +93,8 @@ the user runs `canon compare`.
   suspended and how to unsuspend it.
 - 4a. A side holds empty sources: Canon leaves them out of the classes and states their number
   in step 5.
-- 4b. A side holds sources that have no content hash: Canon cannot assign them to a class, and
-  leaves none out without stating their number (CANON-Q4).
+- 4b. A side holds sources that have no content hash: Canon cannot assign them to a class.
+  Canon leaves none of them out without stating their number (CANON-Q4).
 - 5a. The user gave `--verbose`: Canon also prints, for each object that is only in one side,
   the path of a source that holds it.
 
@@ -105,11 +105,11 @@ Every requirement in this table has priority Must have.
 | Id | Requirement | Derived from |
 |---|---|---|
 | COMPARE-1 | Compare shall compare two sides. When the user gives two paths, the first is side A and the second is side B. When the user gives one path, the working directory is side A and the path is side B. | T5 step 1, T5-1a |
-| COMPARE-2 | When the working directory is side A, compare shall apply to it every check that applies to a side given as a path (CANON-2, CANON-6, COMPARE-4), and shall not use all roots in its place (CANON-1). | T5-1a, T5-MG1; the user gives a directory by being in it. Prevents counts for a side A that is all roots, or that is a directory never scanned and reads as empty. |
-| COMPARE-3 | Compare shall take as the sources of a side every present source at or under the path of the side that matches the filter, on a source root and on an archive root alike. It shall leave out an excluded source unless `--include excluded` is given. | T5 step 3, T5-1b. The question is about the two directories, not about whether one of them is in the archive. Prevents a directory in an archive root from being compared as if it held nothing. |
+| COMPARE-2 | When the working directory is side A, compare shall apply to it every check that applies to a side given as a path (CANON-2, CANON-6, COMPARE-4), and shall not use all roots in place of the working directory (CANON-1). | T5-1a, T5-MG1; the user gives a directory by being in it. Prevents counts for a side A that is all roots, or that is a directory never scanned and reads as empty. |
+| COMPARE-3 | Compare shall take as the sources of a side every present source that is at or under the path of the side and that matches the filter, on a source root and on an archive root alike. It shall leave out an excluded source unless `--include excluded` is given. | T5 step 3, T5-1b. The question is about the two directories, not about whether one of them is in the archive. Prevents a directory in an archive root from being compared as if it held nothing. |
 | COMPARE-4 | If a side is on a suspended root, then compare shall refuse the command and print no count. It shall not compare the other side alone. | T5-MG1, T5-2c; Suspension: never a false "empty". Prevents three counts about less than the user gave. |
-| COMPARE-5 | Compare shall assign each object that a source of a side maps to, except the object of empty content (COMPARE-6), to exactly one class: in both, where a source of each side maps to it; only in A; only in B. The content hash alone decides the class; the path and the name of a source do not. Compare shall print the number of objects in each class. | T5-SG1, T5-MG2. Prevents two files of the same name and different content from being stated as shared, and one content under two names from being stated as a difference. |
-| COMPARE-6 | Where a side holds empty sources, compare shall leave them out of the three classes and shall state the number of sources that it left out as empty. | T5-4a; CANON-23; Contentless: stated, never silent. Prevents two directories from being stated as sharing content because each holds an empty file, and an empty file from being dropped without notice. |
+| COMPARE-5 | Compare shall assign to exactly one class each object that a source of a side maps to. This does not apply to the object of empty content (COMPARE-6). The classes are: in both, where a source of each side maps to the object; only in A; only in B. The content hash alone decides the class. The path and the name of a source do not decide the class. Compare shall print the number of objects in each class. | T5-SG1, T5-MG2. Prevents two files of the same name and different content from being stated as shared. Prevents one content under two names from being stated as a difference. |
+| COMPARE-6 | Where a side holds empty sources, compare shall leave them out of the three classes and shall state the number of sources that it left out as empty. | T5-4a; CANON-23; Contentless: stated, never silent. Prevents two directories from being stated as sharing content because each holds an empty file. Prevents an empty file from being dropped without notice. |
 | COMPARE-7 | When the user gives `--verbose`, compare shall print, for each object that is only in one side, the path of at least one source of that side that maps to it. | T5-5a. With the counts alone the user knows that the sides differ and not in which files. |
 | COMPARE-8 | When compare has printed the counts, it shall exit with status 1 where an object is only in A or only in B. It shall exit with status 0 where no object is only in A, no object is only in B, and every source of a side that it left out is empty. | T5-SG3; context of use: a script; Contentless: never blocking. Prevents a script from treating two directories that differ as identical. |
 

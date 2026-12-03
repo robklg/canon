@@ -18,10 +18,10 @@ Scan realizes the user tasks G1, G2, G5, G6 and K1 of the user story map (`produ
 Terms used on this page:
 
 - **Target**: a path that the run scans: a root, a directory under a root, or a single regular
-  file under a root. A run has one or more targets; with `--all` they are the roots that are not
-  suspended.
+  file under a root. A run has one or more targets. With `--all`, the targets are the roots that
+  are not suspended.
 - **Under the target**: at or below the target's path and not inside a ledger directory
-  (`.canon-ledger/`), which holds Canon's receipts and is never indexed.
+  (`.canon-ledger/`). A ledger directory holds Canon's receipts and is never indexed.
 - **Printed labels**: the summary prints `new` for indexed, `updated` for modified and `missing`
   for deleted.
 
@@ -52,8 +52,8 @@ Every requirement in this table has priority Must have.
 | SCAN-4 | Scan shall count symbolic links and special files in the summary. | G2-SG4 |
 | SCAN-5 | Scan shall not follow a symbolic link that it finds under the target. | G2-MG2 |
 | SCAN-6 | If a fault of one directory entry prevents scan from processing it, then scan shall skip the entry, report its path, count it by reason, and continue, in the walk and in hashing. | G2-2a |
-| SCAN-7 | If the walk of a target is incomplete (a directory could not be listed, the mounted device changed during the walk, the storage at the path of the root is not the storage that the root was scanned on, or scan cannot otherwise tell which paths under the target hold a file), then scan shall record no deletion under that target and shall state this in the summary, with the target. | G2-MG3, G2-2b |
-| SCAN-8 | When scan observes a file at a path that has no source, and a source with the same inode number is verified absent from its own path on the storage it was last observed on, and size, modification time and partial hash match, scan shall classify that source as moved. | G2 step 3 |
+| SCAN-7 | If the walk of a target is incomplete, then scan shall record no deletion under that target and shall state this in the summary, with the target. The walk of a target is incomplete in each of these cases: a directory could not be listed; the mounted device changed during the walk; the storage at the path of the root is not the storage that the root was scanned on; scan cannot otherwise tell which paths under the target hold a file. | G2-MG3, G2-2b |
+| SCAN-8 | When scan observes a file at a path that has no source, scan shall classify a source with the same inode number as moved where all of these hold: the source is verified absent from its own path on the storage that it was last observed on; size, modification time and partial hash match. | G2 step 3 |
 | SCAN-9 | If a check of SCAN-8 fails, then scan shall classify the file as indexed and shall not change the path of the other source. | G2-3a |
 | SCAN-10 | When a complete walk did not find a file at the path of a present source under the target, scan shall record the source as deleted. | G2-SG2 |
 | SCAN-11 | When the user gives a single file as the target and does not give `--missing`, scan shall record no deletion. | G2-MG3 |
@@ -66,7 +66,7 @@ Every requirement in this table has priority Must have.
 | SCAN-18 | Scan shall run non-interactively: it shall not prompt. | Context of use: unattended use |
 | SCAN-19 | When scan has processed every target, scan shall print one summary with a count for each classification and each skip reason (SCAN-4, SCAN-6, SCAN-22), and shall store the same summary in the decision with the status `completed`. | G2-SG4 |
 | SCAN-20 | If an error stops scan after it recorded the decision and before it stored the summary, then scan shall set the decision status to `interrupted` and shall store the error as the summary. | G2-*a |
-| SCAN-21 | When the user runs scan with `--candidates`, scan shall list directories under the given path that are under no root and contain no root, so that each such directory that holds files is listed or is under a listed directory, and shall change neither the index nor the file system. | G6 |
+| SCAN-21 | When the user runs scan with `--candidates`, scan shall list directories under the given path that are under no root and contain no root, and shall change neither the index nor the file system. Each such directory that holds files shall be listed or shall be under a listed directory. | G6 |
 | SCAN-22 | If a target cannot be read and `--missing` is not given, then scan shall skip it, report its path, count it in the summary, and leave it out of the scope of the decision. | G2-MG2, K1; actor Storage |
 | SCAN-23 | When the user runs scan with `--add` and `--role` on a directory that is under no root and contains no root, scan shall create a root with that role there and scan it. On any other path given with `--add`, scan shall refuse the run. | G1, G5 |
 
@@ -106,7 +106,7 @@ These requirements are not in force. The design shall not preclude them.
 - A directory tree that is already a root, mounted at a different path and added again, becomes
   a second root. That is the user's choice.
 - Deliberate misuse is out of scope. Only reasonably foreseeable misuse is guarded against.
-- An excluded source that is deleted and observed again stays excluded, and its `decision_id`
+- An excluded source that is deleted and observed again stays excluded. Its `decision_id`
   references the scan decision.
 
 ## Interfaces
