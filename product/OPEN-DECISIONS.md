@@ -54,7 +54,6 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 |---|---|---|
 | DD20 | Whether a filter that uses `excluded?` or `archived?` without the matching `--include` states that the default left those sources out, or includes them | D1, K5, T2 |
 | DD21 | Whether Canon states that a key has no facts when the key is used with `?` alone: a misspelled key, or `Archived?`, selects no source, and with `NOT` every source, without a statement | D1, G3, T2, R1 |
-| DD22 | Whether a refusal because a key is of mixed type, or because its type changed during the evaluation, is a negative result without `Error:` (CANON-19) or an error, and whether a filter and a pattern differ in this | D1, K4, A5 |
 | DD23 | Whether Canon checks the names that a pattern gives against what the storage of the destination allows, such as a `:` from a time of day | A5, R1 |
 | DD24 | What value a source has for a key when the fact stored on its content cannot be read | G4, K4 |
 
