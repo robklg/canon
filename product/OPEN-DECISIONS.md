@@ -15,6 +15,7 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 |---|---|---|
 | P4 | Whether Canon performs deletions or only observes them | T4, X7 |
 | DD7 | Whether Canon records anything under the recording mode `Off`, where CANON-11 says that it records nothing | O3, R4 |
+| DD32 | Whether a run that a check refuses inside its transaction, before it changes anything, records a decision with the status `refused` (CANON-12, CORE-25) or no decision, because the rollback removes it (AD-2, EXCLUDE-15, EXCLUDE-Q1) | T2, R3, O3 |
 
 ## `scan`
 
@@ -56,3 +57,15 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 | DD22 | Whether a refusal because a key is of mixed type, or because its type changed during the evaluation, is a negative result without `Error:` (CANON-19) or an error, and whether a filter and a pattern differ in this | D1, K4, A5 |
 | DD23 | Whether Canon checks the names that a pattern gives against what the storage of the destination allows, such as a `:` from a time of day | A5, R1 |
 | DD24 | What value a source has for a key when the fact stored on its content cannot be read | G4, K4 |
+
+## `exclude`
+
+| # | Decision | Rows of the map |
+|---|---|---|
+| DD25 | Whether `exclude clear-object` and `exclude set-object --hash` accept a content hash in the form that a receipt records (`sha256:<hash>`) and in the shortened form that the plan of `set-object` shows, or only the full bare form that `list-objects` prints, and whether a receipt and a shortened display are places where Canon shows a value (CANON-26) | T2, O3 |
+| DD26 | Whether `exclude set-object` and `exclude duplicates` state in their summary the number of sources that they left unchanged, by reason (no content hash, object already excluded, no kept copy, at or under the preferred path), so that a run with `--yes`, which shows no plan, states them too | T2, R3, X3 |
+| DD27 | Which scope the decision of an object-level exclusion or restoration records: the place that the user gave (a file, a scope, or global scope for `--hash`), or each place that holds a source of the object, so that the trail of every such place finds the decision | T2, O3 |
+| DD28 | What `exclude set`, `exclude duplicates` and `exclude set-object` do with a directory on an archive root given as the scope: refuse it, state it as left out (CANON-4), or select nothing | T2, K5 |
+| DD29 | What `exclude set-object --hash` does for content that has no present source on a root that is not suspended, or no source at all: refuse, state that there is nothing to exclude, or exclude the content ahead of a later scan | T2 |
+| DD30 | Whether the filter of `exclude duplicates` also applies to the kept copies, or only to the sources that it may exclude | R3, X3 |
+| DD31 | Which part of the plan of an exclude command goes to the standard output and which to the standard error stream | T2, A3, X1 |
