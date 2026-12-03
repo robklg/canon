@@ -371,7 +371,7 @@ pub fn test_fn_names(root: &Path) -> BTreeSet<String> {
 
 /// The register file the domain vocabulary lives in. Tracked like the
 /// CLAUDE.md files, imported by the root one, and read by more than one
-/// guard — the word budget (`registers.rs`) and the citation walk
+/// guard — the check of the set of context files (`registers.rs`) and the citation walk
 /// (`citations.rs`) — so it is named here once rather than twice. It is not
 /// a CLAUDE.md and so is not returned by `claude_md_paths` below; it carries
 /// code pointers by design (its `realized-by:` lines), which is exactly what
@@ -382,8 +382,8 @@ pub const LANGUAGE_REGISTER: &str = "product/LANGUAGE.md";
 /// subdirectory. These files are tracked, and every `src/` subdirectory owes
 /// one — a directory that documents nothing is a subsystem no reader can find
 /// their way into — so a caller reads each of these and fails on an absent
-/// one. Which of these files must exist is asserted in one place, the word
-/// budget test (`registers.rs`); the callers here only need to not paper over
+/// one. Which of these files must exist is asserted in one place
+/// (`registers.rs`); the callers here only need to not paper over
 /// an absence when they meet it.
 pub fn claude_md_paths(root: &Path) -> Vec<PathBuf> {
     let mut candidates = vec![root.join("CLAUDE.md")];
