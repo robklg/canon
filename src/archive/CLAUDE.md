@@ -1,650 +1,546 @@
-# archive/ — declaring an archive operation, and performing it
+# archive
 
-The two commands that move content into the archive: `canon cluster generate/refresh/status` and
-`canon apply`. The manifest is the human-editable declaration of an intended archive operation;
-apply is the act that carries it out and records what it did.
+Component specification: requirements (ISO/IEC/IEEE 29148, EARS) and an arc42 black box
+description.
 
-Three names meet here and are not synonyms: a **cluster** is a selection of sources gathered for
-archiving; a **manifest** is the declaration of what that selection should become, paired with a
-lock file snapshotting the sources at generation time; **apply** is the act.
+This page states the required behaviour of archive. The code states the actual behaviour. A
+difference between the two is a defect in the code, unless the product owner changes the
+requirement.
 
-## Shape
+## Purpose and responsibility
 
-```
-archive.rs        # the barrel; every stratum mod is private
-archive/
-  domain.rs       # the manifest format — pure: no I/O, no Connection, no expr
-  cli.rs          # mods, plus the sentences both commands print
-  cli/
-    apply.rs      # canon apply
-    cluster.rs    # canon cluster generate/refresh/status
-  ops.rs          # declaration-only
-  ops/
-    pattern.rs    # build_eval_context + evaluate_pattern — used by plan, status, cli/apply
-    plan.rs       # what an apply would do, and what stands in the way
-    execute.rs    # the transfer loop, receipts, extraction rows
-    receipt.rs    # apply's two receipt document shapes
-    generate.rs   # plan + execute for cluster generate/refresh, manifest emission
-    manifest.rs   # the manifest and lock file readers and writers
-    status.rs     # the diagnostic read: what landed, what is still waiting
-  repo.rs         # archive's own SQL — what apply writes and reads, and the one read cluster status shares
-```
+Archive brings content into the archive in two steps. `cluster generate` selects sources and
+writes a manifest (register: Manifest) with its lock. The user edits the manifest: its pattern
+gives each file its place in the archive. `apply` copies or moves the files to those places,
+registers them in the index, and records what it did as a decision with a receipt. `cluster
+refresh` selects again from what the manifest records. `cluster status` reports the state of a
+manifest and its next step.
 
-**The internal dependency direction is a DAG, and the split is what keeps it one**:
-`execute → plan → pattern`; `execute → receipt`; `generate → manifest`; `status →
-manifest`, `status → pattern` (a function-local `use` inside `compute_manifest_status`). `pattern`, `manifest`
-and `receipt` are the sinks, pointing at nothing above `domain`. An edge from `plan` to `execute`
-would undo the separation the split exists to hold.
+`cluster generate` and `cluster refresh` record a decision and write no receipt, because they
+give no source a fate. `cluster status` records nothing.
 
-**The exceptions are all test-only**: `status.rs`'s test module imports `plan` for the one pin
-that asks both readers (`cluster status` and `--resume`) the same question of one lock and one
-index, and `generate.rs`'s imports `plan` too. And `receipt.rs`'s test module imports `execute` and `plan`
-(the transfer types) for the extraction ledger's round-trip corpus, which runs a real apply. Those
-imports sit inside `mod tests`, so production `receipt.rs` is still a true sink — but the edge is
-real and no build rule catches it, because reaching within one's own subsystem is legal at any
-depth, so prose is the only guard here. `execute.rs` would have been the zero-edge home for that
-corpus, and is already the subsystem's largest file — the same reason `receipt.rs` exists at all.
+The user relies on archive three times. `apply` writes into the archive and, in a moving
+transfer mode, removes files from the source storage, so a wrong step can lose a file. A
+destination cannot be taken back after a move. And the user dismisses or deletes a location, or
+retires a root, on the record that its content is archived.
 
-**The barrel** is `run`/`ApplyOptions` and `generate`/`refresh`/`status`/`GenerateOptions` from
-`cli`, `TransferMode` from `ops::execute`, `RefreshRefused` from `domain` (which `main.rs` prints), and `plan_generate`/`ClusterGenerateParams`, which have
-no production caller and serve the contentless-law canary. Those two carry
-`#[allow(unused_imports)]` with a comment naming the consumer; `TransferMode` stays on its own
-un-allowed line, because it has a real production caller (`main.rs`'s dispatch) and must not hide
-behind an allow that would mask a genuine unused-import signal. **A test-only re-export is a real
-cost** — indistinguishable at the barrel from a production surface — so a test that needs the
-strata moves inside the subsystem rather than the surface widening to reach the test.
+Archive realizes the user tasks R1, R2 and R6 of the user story map (`product/MAP.md`). It
+serves A5, whose use case is in the specification of `expr`, and R3 with the flow requirement
+X3, whose use case is in the specification of `exclude`.
 
-## Cluster/Apply Workflow
+Terms used on this page:
 
-`cluster generate` selects sources (`batch_fetch_by_roots` + domain predicates), batch-fetches
-facts, computes 100%-coverage facts in-memory; the lock file stores **source identity, staleness
-data, and, where the manifest is scoped, each file's path relative to the scope (no fact snapshots,
-no destination)** — a fact can be looked up fresh and the
-measurement cannot, which is the line the format draws. **The lock file is an immutable snapshot
-artifact — never mutated after it is written**: a refresh writes a new one whole.
+- **Lock**: the file beside a manifest that holds the selection as `cluster generate` or
+  `cluster refresh` settled it. The manifest is the intent that the user edits. The lock is the
+  settled result (ARCHIVE-D1).
+- **Recorded query, recorded time zone, recorded acknowledgements**: what the manifest holds
+  in `meta.query`, `meta.zone` and `options.allow`. The manifest holds the recorded scope in
+  `meta.scope`.
+- **Confirmed path**: a path of the recorded scope that scope resolution confirmed (CORE-7).
+- **Acknowledgement**: a value given with `--allow` (CANON-20).
+- **Destination**: the path at which `apply` places the file of a lock entry: the path that the
+  pattern gives the entry, below the destination directory.
+- **Origin**: the file of a lock entry at the path of its source.
+- **Transfer mode**: copy, rename (`--rename`) or move (`--move`). Copy is the default. Copy
+  leaves the origin in place. Rename and move are the moving transfer modes: they remove the
+  origin.
+- **Stale**: a lock entry is stale where its source or its origin is no longer what the lock
+  records (ARCHIVE-25).
+- **Duplicates**: two or more selected sources that are not empty and have the same content.
+- **Placed**: a lock entry is placed where the file of the entry is at its destination on disk.
+- **Registered**: a lock entry is registered where a file of the size of the entry is at its
+  destination, and the index holds a present source there with the object of the entry.
+- **Pending**: a lock entry is pending where it has a destination, is not registered, no file
+  is at its destination, and its origin is in place.
+- **Resume**: a run of `apply --resume`.
 
-`apply` validates all pattern expansions upfront (failures collected and reported together, not
-fail-fast — all validation before any file op), looks up facts at runtime (the DB is source of
-truth, so a changed fact uses the new value), and uses size+mtime+partial_hash, not facts, for
-staleness.
+The terms lock entry and destination directory are used as the specification of `expr` defines
+them. The terms recorded scope and archive copy are used as the specification of `core` defines
+them.
 
-**Manifest format**: `ManifestMeta.version: u32` (`CURRENT_MANIFEST_VERSION`, 2; old manifests
-`serde(default)` to 1; `validate_manifest_version()` rejects future versions).
+## Context of use (ISO 9241-11)
 
-**The version is gated before the body's shape is asked for.** `domain.rs::parse_manifest_config`
-reads `meta.version` off a `toml::Value` — which needs to know nothing about the body — gates it,
-and only then deserializes `ManifestConfig`. That order is what makes the gate reachable in the one
-case it exists for: a version bump announces a *format* change, so the manifest that most needs
-*"update Canon"* is exactly the one serde cannot parse. **Every production read parses through
-it** — `ops/manifest.rs::read_manifest_config` for `cluster status`, `cli/apply.rs` (which needs
-the text again for the notes), and `cli/cluster.rs::parse_manifest` (which adds the `[options]
-allow` vocabulary for generate and refresh) — none of the three deserializing a `ManifestConfig`
-itself. The probe is a **gate, not a filter**: a body that is not TOML, or carries no readable
-`meta.version`, falls through to the full parse, so serde still speaks for every malformed file
-that is not a version problem, and an absent version stays version 1 — an old manifest is not a
-future one. Pinned by `a_future_manifest_is_refused_by_version_before_its_shape`, whose fixture is
-asserted undeserializable, so the refusal can only have come from asking the version first. **Where
-it does not apply**: the lock file, whose `lock_version` is a discriminator and deliberately not a
-gate; and binaries already shipped, which parse before they gate — the ordering buys nothing
-backward, only forward.
+- A selection of thousands of sources from several roots, with different directory structures.
+- The user edits the manifest between its generation and the apply. Days or weeks pass, and
+  files at the origins change in that time.
+- A manifest is generated on one machine and refreshed or applied on another, in another time
+  zone, by another version of Canon.
+- The destination or the origins are on a network share, where each file costs a round trip.
+- Abnormal termination: the user stops the run, the computer sleeps, a cable disconnects, or
+  the process is killed. The user returns later and resumes.
+- A moving transfer mode to another storage device: the origin is removed after the copy.
+- The selection holds duplicates, empty files, sources without a content hash, excluded sources
+  and content that is already in the archive.
+- A root of the recorded scope, the root of a lock entry or the destination archive root is
+  suspended after the manifest was generated.
+- A path of the recorded scope is retyped in another Unicode normalization form, refers to a
+  directory that was moved, or lies under a root that was removed.
+- The user runs `cluster generate` with no path, from a directory that is not scanned yet.
+- The storage of a source root is detached. `cluster generate`, `cluster refresh` and `cluster
+  status` work from the index. `apply` needs the storage of the origins and of the destination.
+- Two machines, each with its own index, apply into one archive root.
+- The user archives the last unresolved content of a location and then discards the location.
+- Another Canon process runs concurrently.
 
-**`ManifestMeta.scope: Vec<String>`** — every path the generation was scoped to, held as a list
-because that is what it is. `de_scope` is the only place the field is read, and it accepts
-**one** form: a list. A version 1 manifest wrote its scopes joined into a single string, and that
-form is **refused by name**, not reconstructed: splitting it apart is a guess about where files
-land, a directory name may carry the separator itself, and a reconstruction turns a working
-manifest into a refusing one while letting `cluster refresh` overwrite the only faithful copy on
-disk. The refusal is spelled in `de_scope` rather than left to serde, whose bare `invalid type:
-string …` is true and useless, and it is delivered by a **visitor** rather than an untagged enum,
-so every *other* malformed value still gets serde's own message naming its own type and value
-instead of one line naming a private enum. The way back is named in the refusal and nowhere else.
-**No special case for a string that looks unambiguous**: a lone comma-free path is refused like any
-other, because deciding which strings are obviously safe is the same guess in smaller clothes.
+## Use case R1: archive a selection
 
-**One register, four uses.** A run selects from, measures from, records, and writes its lock header
-from the *same* confirmed scopes — `ScopeResolution::selection`/`scopes`, and `measured_from()` for
-the measurement, which is that same confirmed set read as directories — never from `recorded()`,
-which also carries the lines that resolved to nothing. An unrooted prefix can be an **ancestor** of
-a known root, so selecting through it gathers sources no vantage can measure: a lock with a
-non-empty header and unmeasured entries, refused file by file at apply for a line the run had
-already said measures nothing. At the other end, an empty scope list would read as *global*. Pinned
-by `a_line_that_measures_nothing_selects_nothing`.
+**Primary actor**: the user. **Supporting actor**: Storage.
 
-**Two writers resolve the recorded scope; two readers consume what they settled.** The config is
-editable intent; the lock is the settled decision. `cli/cluster.rs` (generate and refresh) resolves
-`meta.scope` once per run and writes the answer into the lock — a header carrying the resolved
-scope, and a `scope_rel_path` on every entry. `cli/apply.rs` and `ops/status.rs` read the lock:
-neither resolves a scope, builds a vantage, or consults roots for placement, and `ops/pattern.rs`
-takes each entry's recorded measurement straight off the entry (`ops/plan.rs` borrows it from
-there): apply *selects nothing and carries out a lock already built*, placement included.
+**Stakeholders and interests**:
 
-**Lock file format**: JSONL, a `LockHeader` line followed by one `LockEntry` per line.
-`CURRENT_LOCK_VERSION` is 2. There is no version 1 constant, because a version 1 lock has no header
-to read one out of — its *absence* is the detection, and `ops/manifest.rs::read_lock_file` tries the
-first line as a header and reads it as an entry when that fails. The two shapes cannot be confused:
-a header has no `id`, an entry no `lock_version`. `LockHeader.scope: Vec<LockScope>` is deliberately
-not a serialized `DecisionScope` — that type's guarantee is that constructing one requires a
-matching root, and deserializing into it would put arbitrary file text through the back door; apply
-converts via `DecisionScope::new`, leaving the domain type with one constructor. `LockEntry`'s
-`scope_rel_path` is the opposite case to a fact snapshot: facts can be looked up fresh, and this
-**cannot** — the vantage is *where the user pointed*, which may be shallower than where the files
-are, so with one scope at `/R/proj` and all files under `/R/proj/src` the value is `src/main.c`
-while the entries' own common prefix would answer `main.c`
-(`the_measurement_cannot_be_recovered_from_the_entries`). `lock_hash` covers the whole file, so the
-header is tamper-evident at no extra cost, and the write-then-hash order is unchanged.
+- The user wants the content in its canonical home, each file at the place that the manifest
+  gives it. A file that `apply` replaces, or an origin that it removes without a complete copy,
+  is a lost file. After a move the user cannot take a destination back.
+- The user who returns to a location wants the decision, its reason and the files that it
+  transferred (O3). The user who retires a root relies on the record that its content is
+  archived (L1, L2).
 
-**An old lock is refused, not migrated** — no `SUPPORTED_MANIFEST_VERSION` bump and no
-compatibility path. Apply refuses a headerless lock before the plan and before its decision row
-exists, pointing at `cluster refresh`, and does so **unconditionally rather than gated on whether
-the pattern reads `{scope.rel_path}`**: such a lock also carries no scope for the decision record,
-so a run that went ahead would write a scoped act down as a global one — the same record falsehood
-on every apply, whatever the pattern says. The refusal carries its whole message in the `bail!`, on
-the pattern the lock-hash mismatch already uses. Pinned by
-`a_lock_with_no_header_is_refused_whatever_the_pattern`, which runs it against `{filename}` too.
+**Preconditions**: the sources are scanned and hashed (G1, G2). An archive root exists (G5).
+For the apply, the storage of the origins and of the destination is attached.
 
-**One measure function, both writers.** `ops/generate.rs::measure_entries` builds one
-`expr::ScopeVantage` for the run and strips it off each entry's path through the path law's own
-`path_strip_prefix`; `execute_generate` and `execute_refresh` each call it as their first act, so no
-writer can forget it — two similar loops is the drift this class of defect comes from, and
-`generate_and_refresh_write_the_same_lock` asserts the two produce **byte-identical** files from the
-same inputs. After a fresh generate or refresh every value is `Some` **wherever the run confirmed a
-scope**: entries are selected from the very register the measurement is taken from
-(`ScopeResolution::selection`), so every entry's root has a vantage and every entry lies under it.
-*Confirmed*, not *recorded* — selecting from what the manifest records would gather sources through
-a line that measures nothing, and the claim would be false. An **unscoped** manifest (`--global`, or
-filters alone) measures nothing, correctly: there is nothing to measure from, and a fresh v2 lock
-carries no measurement.
+**Minimal guarantee**:
 
-So an absent measurement has **two** causes, taking different answers — a refresh rebuilds an old
-lock, and gives an unscoped manifest nothing. The entry cannot tell them apart (both are an absent
-field), so the question is asked of the **file**: `ops/manifest.rs::LockFile::unmeasured_reason`
-answers it from the header's presence, and every reader hands that `expr::Unmeasured` to
-`evaluate_pattern` the way they hand it the root cache. The two refusals then say their own thing,
-and `cluster status` asks the same question before naming a next step — offering the rebuild for an
-old lock and **nothing at all** for a pattern that will not expand, because a refresh does not give
-a pattern the scope or the fact it is missing. Pinned by
-`an_unmeasured_entry_is_refused_by_the_reason_it_is_unmeasured` (`expr/domain/pattern.rs`).
+- MG1: `apply` replaces no file (ARCHIVE-27, ARCHIVE-Q1).
+- MG2: `apply` removes an origin only in a moving transfer mode, and only after the entry is
+  placed (CORE-36, CORE-Q1).
+- MG3: a check that fails before the transfer leaves every file where it was (ARCHIVE-21).
+- MG4: `apply` transfers only entries of the lock, and only files that are what the lock
+  records (ARCHIVE-10, ARCHIVE-25).
+- MG5: the decision states how the run ended (CANON-12), and the receipt lists only entries
+  that the run placed and registered, or verified and registered (ARCHIVE-33). A run that did
+  not finish can be resumed (R2).
 
-**What each command records**: `generate` and `refresh` from the resolution's **confirmed
-scopes**; `apply` from **the lock header**, so editing `meta.scope` after the refresh cannot change what a decision row claims
-(`editing_the_scope_after_the_lock_changes_neither_placement_nor_record`). Editing `output.pattern`
-still takes effect immediately: a pattern is how you want things *named*, not a property of the
-selection.
+**Success guarantee**:
 
-**And no reader decides for itself which root owns a prefix.** The recorded list is *text a user can
-edit*, arriving in whatever form and state they left it — retyped in another normalization, naming a
-directory since moved, naming a root since removed. Generate, refresh and status all resolve it through
-the one `core::ops::scope::resolve_recorded_scope`, which heals a prefix in both halves (root and
-below-root remainder) through the same lookup the command line uses, and partitions what is left. A
-reader that matches roots privately and byte-exactly drops an unmatched prefix in its own silence.
+- SG1: each lock entry is placed and registered.
+- SG2: each placed file is a present source on the archive root, registered without a scan and
+  not excluded (ARCHIVE-31).
+- SG3: a decision records the command, the scope that the lock holds, the time zone, the reason
+  and the summary. A receipt in the destination archive root lists each file (CANON-9,
+  CANON-10). The index of past transfers holds the rows of the run (CORE-31).
+- SG4: after a copy, each origin is in place and its source keeps its decision reference
+  (CANON-13). After a rename or a move, no origin remains.
 
-The dispositions differ by what each command is about to do, and none of them is silence:
+**Trigger**: a selection is ready to archive, after a survey (O1) or an assembly (A1, A2).
 
-- **`cluster refresh` states and continues.** A prefix the index cannot confirm is set aside and
-  named, through the scope boundary's own `no sources known at <p> — skipped` spelling; a prefix
-  under no known root is named too, in its own words. Both go out on the honesty policy's position
-  for an effectful command — before any plan display and before any confirmation. Refresh then
-  writes the resolved form back: a confirmed prefix comes back in the byte-form the index stores,
-  so **a refresh repairs an accent mismatch in the manifest text itself**; a set-aside or unrooted
-  one is preserved verbatim, because there is nothing to heal it to and dropping it would silently
-  narrow the user's own file. A refresh whose scope kept nothing refuses, naming every set-aside
-  line — the boundary policy's terminal rule. An all-unrooted scope is deliberately not that case: a
-  refresh is the way back from a manifest naming a root that is gone.
-- **`cluster generate` has nothing left to state.** Its prefixes arrive from
-  `core::ops::scope::resolve_scope`, already healed and already gated, and the argument door stated
-  its own set-asides before this command was called. Running them through the same
-  `resolve_recorded_scope` is therefore idempotent — and that is the point: asking the same question
-  through the same code is what makes generate and refresh incapable of disagreeing about a
-  manifest, which `the_two_doors_agree_on_the_same_paths` pins at the unit.
-- **`apply` does not read the recorded scope at all**, and carries no unrooted refusal. A line that
-  resolved to nothing never entered the lock, so it moved neither the files nor the record; the
-  refusal apply *does* carry is the old-lock one above.
-- **`cluster status` carries every category out** on `ManifestStatus` and lets the interface print
-  them: `unrooted_scope` and `set_aside_scope`, and — because a report must name no act that would
-  be turned away — `scope_kept_nothing` and `scope_confirms_nothing`, the two halves of the
-  recorded scope the decision table reads. `all_accounted_for()` answers about source files the
-  report checked — never over a lock placed nowhere. Whether there is a **next step** is never the
-  scope's business: none with nothing pending and no entry lacking a destination over a lock that
-  is there, nor where a
-  checked entry found something lost or wrong (`found_nothing_lost_or_wrong`); *which* is the table's.
+**Main success scenario**:
 
-The recorded-scope resolution itself, and its pins, live in `src/core/CLAUDE.md`.
+1. The user runs `canon cluster generate [<path>…] --where <filter> --dest <directory>`.
+2. Canon resolves the scope, type checks the filters, and checks that the destination is at or
+   under an archive root.
+3. Canon selects the sources (ARCHIVE-1) and checks the selection for duplicates.
+4. Canon writes the lock and the manifest, and records a decision. It prints the number of
+   sources, the number per root, the number that have no archive copy, the lines that the
+   filter requires (EXPR-23, EXPR-24) and the recorded time zone.
+5. Canon opens the manifest in the editor of the user. The user sets the pattern and the
+   destination directory, and writes notes (A5).
+6. The user runs `canon apply <manifest>`.
+7. Canon reads the manifest and the lock. It checks the format, that the lock is the one that
+   the manifest records, that the root of no entry is suspended, and that the destination
+   archive root is not suspended.
+8. Canon computes the destination of every entry and checks every entry, every origin and
+   every destination (ARCHIVE-24 to ARCHIVE-29).
+9. Canon shows the transfer mode and the number of files, and asks for confirmation.
+10. The user confirms.
+11. Canon records the decision with the status `started`. It transfers each file and registers
+    it.
+12. Canon writes the receipt and the rows of the index of past transfers, sets the terminal
+    status, and prints the summary.
 
-## The manifest door
+**Extensions**:
 
-A manifest can reach behind a door the user closed in **three** ways, each belonging to a
-different act: its **recorded scope** can name a closed root (`ScopeResolution::parked`, the
-manifest door's own arm), its **lock** can hold entries whose sources stand on one, and its
-**destination** can be one. A manifest with no scope at all still holds entries gathered before a
-root was suspended.
+- 1a. The user gives no path: the scope is the working directory where it is under a root, and
+  all roots otherwise (CANON-1). A working directory with no known sources is not refused
+  (CORE-5).
+- 1b. The user gives `--allow archived`: step 3 keeps sources on archive roots and sources
+  whose content has an archive copy.
+- 1c. The user gives `--show-archived`: Canon lists the sources that step 3 left out as
+  already archived.
+- 1d. The user gives `-o <file>` or `-O`: Canon writes the manifest to that file, or at the
+  destination.
+- 1e. The user gives `--no-edit`: Canon skips step 5.
+- 2a. A given path is under no root: Canon refuses (CANON-2).
+- 2b. A given path has no known sources: where another given path has known sources, Canon
+  leaves the path out, states it (CANON-4) and proceeds. Otherwise Canon refuses (CANON-3).
+- 2c. A given path is on a suspended root: where other given paths remain, Canon leaves the
+  path out, states it (CANON-4) and proceeds. Otherwise Canon refuses (register: Suspension).
+- 2d. Canon cannot interpret a filter: Canon refuses and states the value (CANON-26).
+- 2e. The destination is not at or under an archive root: Canon refuses (ARCHIVE-4).
+- 2f. The destination is on a suspended archive root: Canon refuses, and says which root is
+  suspended and how to unsuspend it (ARCHIVE-46).
+- 2g. The time zone of the machine has no name that Canon can record: Canon refuses
+  (ARCHIVE-13).
+- 2h. A manifest exists at the path of the output and `--force` is not given: Canon refuses
+  (ARCHIVE-5).
+- 3a. Sources of the scope have no content hash: Canon states the number of sources that it
+  left out for that reason (CANON-Q4).
+- 3b. The selection holds empty files: Canon does not leave them out as already archived and
+  does not count them as duplicates (CANON-23). They are lock entries like any other.
+- 3c. The selection holds duplicates: Canon refuses and writes nothing (ARCHIVE-2). The user
+  runs `canon exclude duplicates` (R3, X3) and generates again, or gives `--allow duplicates`.
+- 5a. The user changes the query, the scope, the time zone or the acknowledgements: the change
+  takes effect when the user runs `canon cluster refresh <manifest>` (ARCHIVE-10). The refresh
+  resolves the recorded scope (ARCHIVE-15), type checks the recorded query, selects (ARCHIVE-1,
+  ARCHIVE-2), writes the lock and the manifest, records a decision and prints the summary. It
+  keeps the notes, `[options]` and `[output]` (ARCHIVE-11).
+- 5b. The refresh cannot use what the manifest records: Canon refuses, changes neither file,
+  and states each cause. A path of the recorded scope is on a suspended root (ARCHIVE-17). No
+  path of the recorded scope is confirmed, and at least one path has no known sources
+  (ARCHIVE-16). Canon cannot interpret the recorded time zone or the recorded query
+  (ARCHIVE-19). The manifest records no time zone, and the time zone of the machine has no
+  name that Canon can record (ARCHIVE-13).
+- 5c. The refresh selects no source: Canon removes the lock and records in the manifest that
+  the selection is empty (ARCHIVE-20).
+- 5d. Every path of the recorded scope is under no root: Canon states each path (ARCHIVE-15)
+  and selects nothing (CORE-8), and 5c follows. The user corrects the scope with `canon cluster
+  refresh --edit <manifest>`.
+- 6a. The user gives `--dry-run`: Canon makes steps 7 and 8 without reading the content of the
+  origins, shows what a run would do, and records nothing. A file that changed since the last
+  scan is not detected.
+- 6b. The user gives `--rename` or `--move`: step 9 also states that the origins will be
+  removed, and the number of files per source root (ARCHIVE-30).
+- 6c. The user gives `--root`: steps 7 to 12 cover only the entries on the given roots.
+- 6d. The user gives `--reason`: the decision records it. Otherwise the notes of the manifest
+  are the reason (ARCHIVE-32).
+- 6e. The user gives `--yes`: Canon skips step 9 and no check (CANON-18).
+- 7a. The manifest has a format of a later version of Canon, or records its scope in the form
+  of an earlier format: Canon refuses (ARCHIVE-12).
+- 7b. The lock is absent: Canon refuses and refers to `cluster status`. The lock is there and
+  cannot be read: Canon reports the error (ARCHIVE-22).
+- 7c. The lock is not the one that the manifest records, has an earlier format, or records no
+  time zone that Canon can interpret: Canon refuses and refers to `cluster refresh`
+  (ARCHIVE-9, ARCHIVE-14).
+- 7d. The root of an entry or the destination archive root is suspended: Canon refuses, says
+  which root is suspended and how to unsuspend it, and records nothing (ARCHIVE-23).
+- 7e. The destination directory does not lie inside the archive root (CORE-10), or the root of
+  the destination is no archive root: Canon refuses.
+- 8a. Canon cannot interpret the pattern, or an entry has no destination: Canon refuses and
+  states every cause with the number of entries and the remedy (EXPR-20, ARCHIVE-29).
+- 8b. The source of an entry is excluded or has no content hash: Canon refuses (ARCHIVE-24).
+- 8c. An entry is stale, or an origin is missing or cannot be read: Canon refuses, lists the
+  entries and states the remedy (ARCHIVE-25, ARCHIVE-26).
+- 8d. A destination is occupied, two entries have the same destination, a file stands where a
+  directory is needed, or the destination cannot be written: Canon refuses (ARCHIVE-27).
+- 8e. The content of an entry has an archive copy, and the matching acknowledgement is not
+  given: Canon refuses (ARCHIVE-28).
+- 10a. The user declines, or interrupts at the question: Canon transfers nothing and records
+  nothing (CORE-23).
+- 11a. Canon finds an entry stale when it reads the origin, before the first transfer: Canon
+  refuses, transfers nothing and sets the status `refused` (CORE-25).
+- 11b. Canon finds an entry stale after it transferred a file: Canon skips the entry,
+  continues, and states the skipped entries with `canon apply --resume` (ARCHIVE-34).
+- 11c. The user interrupts the run: Canon finishes the file in transfer, stops, writes the
+  receipt for the entries that it placed and registered, and sets the status `interrupted`
+  (ARCHIVE-35). The user resumes (R2).
+- 11d. The process is killed, or the user interrupts a second time: the decision keeps the
+  status `started`, and the run writes no receipt (CANON-12). The user resumes (R2).
+- 11e. A move to another storage device cannot verify its copy: Canon removes the copy and
+  leaves the origin in place (CORE-37).
+- 11f. Canon placed a file and cannot register it: Canon states where the file is and that a
+  resume registers it (ARCHIVE-31).
+- 12a. The recording mode is `Records`, or `--no-receipt` is given: Canon writes no receipt,
+  and the decision records why (CANON-11, CANON-17). The rows of the index of past transfers
+  are written (CORE-31).
 
-**Which act each suspension stops turns on one distinction: a naming versus a record.** A recorded
-scope is a *naming* — a durable declaration of what collection is being assembled — so a line of
-it standing on a suspended root refuses the act that reads it. A lock entry is a *record*: a snapshot
-of where a source stood when the selection was last made. A refresh is asking again, so it
-re-selects from unsuspended roots (which already leaves suspended roots out) and rebuilds the lock
-without them — an act ignoring suspended content, silently. The lock is refused where it would be
-**carried across**, which is `apply`.
+## Use case R2: resume an apply that terminated abnormally
 
-**One computation, two readers.** `ops::status::parked_lock_entries` answers "how many of this
-lock's entries stand behind each closed door", and `apply` and `cluster status` both read it — a
-report inviting an apply that apply itself turns away is exactly the drift this closes. It asks
-the **index**, never the entry's own recorded `root_id`: suspension is a question about where a
-source stands now, and a lock is a snapshot of where it stood.
+**Primary actor**: the user. **Supporting actor**: Storage.
 
-- **`cluster refresh` refuses on its recorded scope and on nothing else**, before the selection and
-  before anything is written, stating that the manifest and its lock are unchanged. **Whole**,
-  including a suspended root's line beside live ones: the argument door's set-aside does not
-  conjugate here, because an argument is a one-off invocation while a scope is a declaration, so a
-  lock rebuilt from half of one is a wrong artifact that reads as whole. The guard stays above the
-  selection; the census compares the lock's bytes across a refused refresh
-  (`a_refresh_through_a_parked_root_leaves_the_lock_standing`).
-- **`cluster status` states** every suspended root it reaches **in the conditional, naming the act each one
-  turns away** (`apply would be rejected`, `cluster refresh would be rejected`). A report performs nothing,
-  so `set aside` and `rejected` are both false of it, and a reader whose next step has just been
-  withheld needs the act that is blocked. A root reached more than one way is stated **once**, with
-  both acts in the verb and `<what>` by precedence place > destination > origin — the dedupe is
-  honest only because the verb carries what it drops (`cli/cluster.rs::manifest_door_lines`).
-- **A step is withheld exactly where that step's own act meets a suspended root**, and **the two acts meet
-  different ones**: `apply` transfers from the lock's entries into the destination and reads no
-  recorded scope, while `cluster refresh` re-queries from that scope and is stopped by neither a
-  suspended entry nor a suspended destination. Both are rows of the decision table below, so the
-  interface never re-tests the causes
-  (`a_step_is_withheld_exactly_where_its_own_act_meets_the_door`). One qualification: `apply` asks
-  about suspended origins on the entries `--root` left it, while the report asks over all of them, so a
-  *narrowed* apply can run where the report offered nothing.
-- **A next step is offered where it is the act that brings an apply within reach**; otherwise the
-  cause that withheld it owes the way back, and only a **suspension** discharges that by itself — its
-  line carries `canon roots unsuspend`. Suspended entries with an unsuspended scope and destination are that case
-  — a rebuild leaves them out and the apply runs. A suspended destination is not, whatever else is
-  suspended: no rebuild changes where the files are going, and printing one under a
-  suspended-destination line reads as if a refresh addressed it. Narrower than the bullet above,
-  deliberately — **and it reaches only what the report knows, never what a query will match**. A
-  suspended destination is a structural fact. What a rebuild would *select* is not: a refresh
-  re-queries unsuspended roots, so a lock wholly on suspended roots may rebuild into an applicable
-  one or into nothing, and a predicate over the lock answers the wrong way in both directions.
-  Where the answer needs the selection this report does not run, it names the act that runs and
-  lets the refresh state its own outcome
-  (`a_lock_wholly_behind_a_door_is_still_pointed_at_the_rebuild`). A lock is a pure function of the
-  query, the scope and the index, so a rebuild rebuilds from the same query and scope — over the
-  world as it stands then, which after a partial apply is not the world it described before.
-- **`apply` refuses at either end**, before the summary and the confirmation — the position rule,
-  which a check inside `plan_apply` would break, since planning runs *after* the prompt. Nothing is
-  written and no decision row is opened: the recorder starts inside the transfer op, which a
-  refused run never reaches. `--dry-run` and `--resume` inherit both gates by position.
-- **The `<what>` slot speaks one vocabulary across the three surfaces**, in two shapes: a **place**
-  (the path, `here`, `N paths`) or a **role** in the act (`destination`, `origin of N sources`). A
-  scope line is a place; the origin end and the destination are roles. Composed in `scope.rs`
-  (`place_reach`, `origin_reach`, `DESTINATION_REACH`), so refusal and report use the same words.
-- **A refresh through a suspended *destination* is not refused**, and neither is an **apply** whose
-  recorded scope names a suspended root while its entries stand elsewhere — the deliberate edges of
-  the rule above, and `cluster status` states every such suspended root whatever it withholds.
-- **`cluster generate` reads no `parked()` register**, and needs none: its prefixes arrive from
-  `core::ops::scope::resolve_scope`, which refuses a wholly parked scope and sets a parked path
-  aside before this command is called, so the register is empty by construction.
+**Stakeholders and interests**:
 
-A **refresh writes `CURRENT_MANIFEST_VERSION`** rather than carrying the old number forward: it
-rewrites the whole document, so a v1 stamp on the v2 body it emits would be false.
-`ManifestOptions.allow: Vec<String>` stores `--allow` and is always written; `cluster refresh` reads
-it (there is no `--allow` on refresh). `--show-archived` is CLI-only — output verbosity, not stored.
+- The user wants the apply completed without manual repair: no file transferred twice, none
+  replaced, and no entry placed without being registered.
+- The user who later reads the record wants every archived file in a receipt (CANON-Q1), also
+  the files that a run placed before it was killed.
 
-**Comment sections**: `# === Cluster Summary ===` (regenerated on refresh, in the order
-`cluster generate` prints: the count, the plan's note lines under it — they describe the run that
-wrote the block — then the roots and the unarchived count; `# 0 sources` with no roots line when
-nothing matched). `# === Notes ===`
-(empty on generate, **preserved verbatim on refresh** — extracted via string matching since TOML
-strips comments; `extract_notes_raw()` keeps `#` markers, `extract_notes()` strips them for the
-decision reason). **The section markers are a split contract**: the writer lives in
-`ops/generate.rs`, the parser in `domain.rs`, and the literal has no single home — so a round-trip
-test spans both sides, reading generate's output back through the parser, and a change to one half
-the other does not follow is a test failure rather than silent rot. **One assembly, every rewrite**:
-`assemble_manifest()` composes the whole document — header, Cluster Summary, Notes, TOML body, fact
-help — for generation and for *both* refresh arms, and the round-trip test covers both.
+**Preconditions**: an apply of the manifest ended before every entry was placed and registered.
+The manifest and the lock are the ones of that apply.
 
-## The status decision table
+**Minimal guarantee**:
 
-*Can `apply` run at all, and can `cluster refresh`* is one question with one owner:
-`domain.rs`'s `ManifestStanding`, whose rows are the `Obstacle` enum. It was a nest of booleans
-inside `cluster status`'s next-step hint, listing four causes where `apply` refuses on more — so
-the report invited the one command that refuses, in four separate ways.
+- MG1: the minimal guarantee of R1 holds.
+- MG2: Canon registers a file that it finds at a destination only where the content of the file
+  is the content that the lock records for the entry (ARCHIVE-37).
+- MG3: where a destination holds a file that is not the file of its entry, Canon refuses before
+  it transfers anything (ARCHIVE-38).
 
-- **Each row stops exactly one act**, and which one is the enum's own doc table: the lock's
-  states (absent, hash, header and its zone), the pattern's, and the two ends' suspended roots stop `apply`;
-  the recorded scope's suspensions, the source-existence policy's terminal rule and the manifest's zone
-  (a line this machine cannot read, or no line on a machine whose zone cannot be written down)
-  and a query line that cannot run stop `cluster refresh` — read through the refresh's own
-  `settle_manifest_zone` and `ops/manifest.rs::parse_recorded_query`, which binds the query as
-  `--where` is bound, so every cause reading and binding refuse the recorded text for is
-  collected before anything is selected, and the report names no rebuild those turn away.
-  A lock's header is one `LockHeaderStanding`, so a lock with no header
-  raises its older row and never a zone row; both zone-of-the-lock rows are cleared by a refresh
-  that runs, which writes a zone it read on this machine, and both zone-of-the-manifest rows owe
-  no way back of their own — the report states them in the refresh's words.
-  `ManifestStatus::next_step` and `refresh_refused_by` are **projections** into it, never
-  derivations beside it (`the_table_holds_every_row_once`, `each_row_stops_the_act_the_table_names`).
-  A projection is carried only where production asks for it: a bare "could the refresh run" was
-  minted, lost its last caller to the richer question below, and came out rather than standing as a
-  second spelling of it.
-- **The refusal answers with its cause, because the causes leave the reader differently
-  placed.** `refresh_refused_by` names the suspension, the terminal rule, the manifest's zone or the query, in
-  the order `cluster refresh` states them in, and its `None` is exactly `can_run(Act::Refresh)`
-  (`the_refresh_refusal_agrees_with_the_predicate`). A suspension, zone or query line announces itself
-  with its way back; a scope that kept nothing as `no sources known at <p> — skipped`, naming no
-  act — so a remedy falling silent at the first leaves the reader holding something and at the
-  second nothing.
-- **A query line's way back follows its cause, at refresh and status alike** (`cli.rs`'s
-  `query_way_back`): an entry Canon cannot read takes `--edit`; a key holding two types takes the
-  conversion its refusal names and then a plain refresh, never `--edit` for a correct query; both
-  at once, one line taking both steps. It comes last, after the other causes' own ways back, so
-  the lines read as steps — at the terminal rule's exit too, where the scan-or-edit pair stands
-  under `no sources known`. Where that rule turns the refresh away first (`refresh_refused_by`; a
-  suspension outranks it), status names the query's way back after the scope's two answers
-  (`scope_kept_nothing_way_back`), never in the query's block, where the empty scope turns it away. **A refused refresh leaves as `RefreshRefused`** (`domain.rs`, built from its causes so its text
-  and its answer cannot disagree), from
-  the suspended-scope exit and the zone/query exit: `Error:` stands in its text before the first cause
-  Canon cannot read — a zone line always, the query block where a cause in it is not an answer —
-  never before an answer, and `main` prints it as it stands, on stdout where it is an answer. Why:
-  a joined string cannot tell `main` which. The "no sources known" exit stays a raised error, as at
-  the argument door. Pinned by `a_refused_refresh_names_the_way_back_by_cause`
-  (`tests/typed_values.rs`).
-- **Two cells are unrepresentable; the third only looks like them.** `LockStanding` is an enum
-  because two of a lock's claims are about a file somebody *read*: with no lock there is no
-  hash to mismatch and no header to be missing, so those pairs cannot be posed at all. "No lock
-  *and* a pattern leaving sources with no place" reads like a third and is not — `pattern` sits
-  beside the enum, so the pair is constructible and only `compute_manifest_status`'s derivation keeps it from
-  arising. Both halves are pinned where they hold: the shape's
-  (`a_manifest_with_no_lock_raises_exactly_one_obstacle`, which poses the constructible pair
-  rather than assuming it away) and the derivation's
-  (`an_absent_lock_is_a_state_the_read_states`, over a real manifest whose pattern places nothing
-  and whose lock was removed). A pattern `cluster status` cannot read and a `base_dir` leaving the
-  archive root are rows of their own (`PatternUnreadable`, `BaseDirNotContained`): each stops
-  `apply`, no rebuild leaves either, and each is stated with its own way back.
-- **A rebuild is named where it would run and would clear every obstacle in the apply's way**. One
-  row answers conditionally: a pattern that will not expand is cleared only where the lock predates
-  the measurement *and* the recorded scope confirms something to measure from — otherwise the
-  rebuild changes the stated reason and nothing else
-  (`a_rebuild_that_supplies_no_measurement_is_not_a_step`). The expansion failure's own text
-  names no remedy at all, by the expression facility's own rule — it sees the lock's reason and
-  never the manifest's, so the remedy is this table's to give or withhold and the report does
-  not contradict itself one paragraph apart. **Declared open**: the table cannot tell whether
-  the pattern *also* names a fact nothing supplies, so where a rebuild would supply the
-  measurement it answers "clears" without knowing.
-- **What the table does not enforce**, named rather than discovered: `apply`'s further refusals —
-  a non-archive destination, unhashed entries, every preflight finding —
-  are not raised from it. Each row's doc names the `apply` site that enforces it; a new apply
-  refusal with no row is not build-refused.
-- **An absent lock is a state, not a failure.** `read_lock_file` returns `None` for a file that is
-  not there and an error for every other failure — absence is not unreadability. Canon writes the
-  state itself: a zero-match refresh removes the lock and records the empty hash, so the report
-  states which of the two absences it is, from the manifest's own record, and reads on
-  (`an_absent_lock_is_a_state_the_read_states`, `an_unreadable_lock_is_still_an_error`); the two
-  sentences themselves are `each_absent_lock_is_named_by_its_own_cause`'s, since naming the wrong
-  one sends the reader to the act that cannot help. Each absence also names its step where the
-  refresh would run: the rebuild for a lost lock, and for an empty
-  selection the table's `OwedWayBack::ChangeTheSelection` — a refresh over the same query
-  selects nothing again
-  (`a_lock_that_matched_nothing_is_not_sent_back_to_the_same_query`). `apply`
-  refuses by name instead, straight after reading the manifest and in one sentence for both
-  absences, pointing at the report: it exists to act and cannot, and infers nothing about why.
-- **One spelling for the remedies naming a command.** `cli.rs` owns `refresh_command`,
-  `apply_command`, `status_command`, `scan_command`, `rebuild_remedy`, `missing_lock_refusal`,
-  `empty_selection_remedy`, `source_lost_remedy`,
-  `scan_or_edit_scope`, `scope_kept_nothing_way_back` and `adjust_pattern_remedy`. The **quoting belongs to the spelling**, not
-  to each sentence — but the
-  quoting itself belongs to neither: `core::domain::format::shell_quote` owns it, and
-  `ops/plan.rs` already ran manifest paths through it for this very command. A local spelling
-  handling only spaces emitted an unbalanced quote for a path carrying an apostrophe, so the rule
-  is *route through the owner*, and the pin walks both shapes
-  (`every_remedy_quotes_a_path_that_needs_it`). That pin sees only the sentences it is handed,
-  which is a rung too low for a defect that arrived twice: three `canon apply --resume` lines
-  pasted a path of their own where no pin reached them. So the bypass is refused structurally as
-  well — every spelling of one of these commands with something pasted into it lives in `cli.rs`,
-  and there are exactly four
-  (`a_command_is_spelled_with_a_path_only_where_it_is_quoted`, matched both directions). `source_lost_remedy` takes a
-  `RefreshStanding` and asks *would a refresh run, and if not, why* — the refusals are kept
-  apart because only some state their own way back in the line that announces them (a suspension; a zone
-  or query line, in the refresh's words); a scope
-  that kept nothing is announced with no act at all, so that arm names the same pair `cluster
-  refresh` itself prints when it refuses for the same reason
-  (`the_source_lost_remedy_gives_each_refusal_its_own_way_back`). `Unasked` is `apply`'s: apply carries out a
-  lock already built and checks it still holds, resolving no recorded scope, and a manifest may
-  record none — so its remedies speak about the lock, and a refresh named from there that is
-  turned away is answered by the refresh, which states its own outcome and the acts for it.
-  `rebuild_remedy` asks nothing: all three of its callers are apply's, all `Unasked` by
-  construction.
-  **`scan_or_edit_scope` offers two acts, not one**: a set-aside path is a directory Canon has no
-  sources under, and nothing on disk tells an unscanned directory from a wrong one — so the scan
-  leads, naming the very paths the report has just skipped, and the scope edit follows
-  (`a_scope_that_kept_nothing_is_offered_the_scan_before_the_edit`). At `cluster status` the pair
-  is led by a sentence binding it to the skipped line, and lead and pair together are one answer,
-  `scope_kept_nothing_way_back`, read at both of the report's sites — its next step and the
-  source-lost remedy; at `cluster refresh` the pair stands alone: the refusal prints it under its
-  own `no sources known at …`, where a lead repeats what the reader just read, while the report
-  prints it at its foot, below a summary ending `All source files accounted for.` — true of the
-  lock's sources, silent about the scope, and read as their subject unless a line says otherwise.
-  The spellings that stay outside `refresh_command` each name a placeholder or speak from a
-  stratum an interface composition cannot reach, and are listed rather than counted — the list is
-  prose-held, since the structural pin above refuses only a spelling that pastes a path, which
-  none of these does: `ops/plan.rs`'s staleness remedy and its unhashed-sources precondition (an
-  operations stratum); `apply`'s recovery recipes, whose spellings name `<manifest>` and paste
-  nothing, so there is nothing to quote; `ops/generate.rs`'s manifest header, which writes the
-  command into every manifest as a line to *learn*; `domain.rs`'s version-gate refusal, which
-  names `--edit <manifest>` for a manifest that will not parse, from the domain stratum; and
-  `cli/cluster.rs`'s generate-collision message, which names the command as the alternative to
-  `--force`.
-- **A withheld step still answers.** Where no act brings an apply within reach, the reader holds a
-  cause and no act — honest only where the cause was announced with its own way back, which a
-  suspension is and the others are not. Which sentence each owes is the table's, not the
-  report's: `owed_way_back` ranks the causes once, a scope that kept nothing outranking a pattern
-  that cannot expand because it is *why* the pattern has nothing to measure from, and the report
-  matches its four answers with no rest arm
-  (`a_withheld_step_is_never_left_without_an_answer`, walked over every shape the table can take,
-  every input varied, the one pair construction rules out skipped by name). **The claim reaches the table's answers and no further**: the
-  interface's outermost gate — nothing pending and no entry lacking a destination over a lock that
-  is there, or a source
-  lost, or a destination of the wrong size, or one of the right size that no row records — returns
-  before the table is asked, and a report stopped there names no act of its own accord. For a lost
-  source the line above has already said to check the volume; for a wrong-sized destination
-  nothing has, and `apply --resume` on the same manifest holds the look-before-deleting guidance
-  the report withholds. That gap is the gate's, older than the table, and stands. The unrecorded
-  destination's line is the exception: it carries its own act, `apply --resume`, because the gate
-  would otherwise leave it unnamed, and names it only where `standing().can_run(Act::Apply)`.
-  The pattern arm and `apply`'s pattern refusal are one composition, `adjust_pattern_remedy`, so
-  wherever both reach it they say the same words. Both reach it only over a lock carrying a zone
-  this machine reads: `apply` refuses any other before it evaluates the pattern, and the report
-  places none of its entries (below), so for such a lock both name the rebuild and the pattern
-  is met after it. The table's rule for the **pattern row** is a conjunction: a rebuild clears an
-  unexpandable pattern only where the pattern needs a scope the lock lacks *and* the recorded
-  scope confirms something to measure from; the lock's own rows (no header, no zone, a zone not
-  known here, hash mismatch, a lost lock) and suspended origins are cleared by a rebuild as before.
-  A pattern failing for a fact is cleared by no rebuild, and a lock's age is stated on the
-  `Lock:` line in the words `apply`'s refusal will use (`a_locks_age_is_stated_on_its_own_line`)
-  — a raised obstacle the step does not answer is never left unspoken.
-  **Each source with no place is answered by its cause.** `ops/pattern.rs`'s `PatternGaps` records
-  every cause a run met with how many sources met it, read off the facility's typed
-  `expr::NoPlaceCause`, never off a sentence's wording, and each way a destination would leave its
-  directory. `adjust_pattern_remedy` matches every cause with no rest arm and composes one line per
-  cause met, each naming the refresh as a command for the manifest, so the step withheld above
-  always has an answer (`the_pattern_remedy_prints_one_pair_per_cause_met`). A pattern placing files
-  relative to a scope the **lock** was built without is repaired by `{source.rel_path}` or by
-  declaring a scope and refreshing, and never by checking fact coverage — the scope key is not a
-  fact, so no import supplies it; a pattern naming a fact no source carries is repaired only by
-  the fact. A value that is absent or too coarse is left out through its own query entry
-  (`NoPlaceCause::query_entry`), a save time through `source.mtime?`, or corrected; a coarser
-  modifier needs no refresh, being read at the next apply; a value that cannot be a name, and a
-  destination leaving its directory, are met by an edit to the pattern. The
-  condition is the lock's, never the manifest's: a manifest may declare a scope its lock has not
-  seen, and there the rebuild is the step — the table reads the same lock answer to decide it
-  (`a_declared_scope_the_lock_has_not_seen_is_rebuilt_into_it`; the table once read the header's
-  presence instead and told such a manifest it declared none). Which failure it is is the
-  lock's answer, `ops/manifest.rs`'s `LockFile::pattern_needs_a_scope_it_lacks`, asked once of
-  the whole file at every reader and never of the run's `--root` subset, which could answer
-  differently from the file it was cut from
-  (`a_pattern_needing_a_scope_is_asked_of_the_whole_lock`), and carried into the table as its
-  own input; its pattern half comes off
-  `expr::BoundPattern::names_scope_rel_path`, the facility's own reading of the pattern, never off a
-  sentence's wording — a caller matching on either would hold a second copy of a language rule
-  (`a_pattern_that_cannot_expand_names_the_edit_and_no_command`, which asserts each answer absent
-  from the other's arm). Where both fail at once the scope answer leads, the scope having to be
-  settled either way.
+**Success guarantee**:
 
-## Conventions
+- SG1: every lock entry is placed and registered.
+- SG2: every entry that the resume placed and registered, or verified and registered, is
+  listed in its receipt (ARCHIVE-33, ARCHIVE-39). Under the recording mode `Full` and without
+  `--no-receipt`, every file that a run placed is listed in a receipt that is linked to a
+  decision, also where that run was killed (ARCHIVE-Q2).
+- SG3: the decision of the resume records what the resume did. The decision of a run that was
+  killed keeps the status `started`, so that the run can be found (CANON-Q2).
 
-- **The zone is manifest intent, and the lock carries it.** `cluster generate` records this
-  machine's zone in the manifest's editable `zone` line and the lock's header, refusing a zone
-  with no name to record; `cluster refresh` settles the line (`domain.rs::settle_manifest_zone`,
-  which `cluster status` reads too), selects on it and writes it into both files; `apply` and
-  `cluster status` read times in the lock's zone (`ops/manifest.rs::LockFile::zone`), never the
-  machine's. An unreadable line is one refusal among a refresh's collected causes, never a parse
-  error. A lock with no zone this machine reads is refused by `apply` before the plan and the
-  decision row, and `cluster status` computes no destination and states no counts for it — a lock
-  recording no time zone gets no destinations, and a zero nobody measured is not said. Zones compare parsed, never as text (`RecordedZone::same_zone`). Pinned by
-  `apply_reads_times_in_the_locks_zone_whatever_the_machines` and its siblings at each reader.
-- **Lock-file test machinery shared across strata lives beside the format it writes**:
-  `ops/manifest.rs::fixtures`, a `#[cfg(test)]` module, serves the tests of `ops/status.rs` and
-  `cli/apply.rs`, which stay in-file with the code they exercise. The root's externalized `tests/`
-  directory is per stratum, and two strata share this helper.
-- **The manifest's base_dir is read as a destination** (`cli/apply.rs`, via
-  `core::domain::path::ContainedPath::new`): absolute, `..` and null-holding values are refused
-  before any plan is computed — an absolute value replaces the archive root in the filesystem join, a
-  `..` one walks out of it. A `.` is read as the operating system reads it, and what is used
-  is the path rebuilt from the parsed names.
-- **`cluster status` classifies each entry once, in ops** (`EntryStatus`, `classify_entry`): the
-  counts, the concerning-entries table, its destination column, and the missing-source warning all
-  read that one field. The interface must never re-spell the classification — a second predicate
-  admitting a wrong-size destination whose source was gone makes the header count N and list N+1.
-  Guard: `every_entry_lands_in_exactly_one_class`.
-- **The archive-conflict check runs last in `plan_apply`, over the trimmed transfer list** — in
-  resume mode the list has been narrowed to what is still pending, and the check must not see the
-  rest: an interrupted run's own placed files are registered in the destination archive, so checking
-  them would abort the resume that is finishing them. Pending transfers are checked in full, so
-  `--resume` is not a way past the duplicate gate (which is also why the interface's gate stays
-  unconditional). Guard: `resume_never_reads_its_own_progress_as_an_archive_conflict`.
-- **A destination copy wins the archive-conflict classification**: the archive-info fetch is ordered
-  by root id, so content standing in both the destination and an older archive must be classified by
-  the destination copy — otherwise `--allow` for cross-archive duplicates bypasses the destination
-  gate.
-- **Apply is non-transactional by design** (the Provenance Write-Path Atomicity ADR): the filesystem
-  cannot roll back alongside the database, so recovery is fix-forward. A decision is opened before
-  the first transfer and closed with the outcome; the receipt names only the transfers that
-  completed; an interrupted run leaves both saying so. Do not "fix" this by wrapping the transfer
-  loop in a transaction.
-- **The lock file is written, then hashed, and the hash is embedded in the manifest.** Any other
-  order records a hash of bytes that were never on disk, and every later apply refuses the pair.
-  Both files are synced all the way to disk (`write_and_sync` for the manifest, `write_lock_file`
-  for the lock), so the durable manifest cannot name a lock that did not survive beside it — don't
-  reopen that window by writing the lock through a plain buffered writer.
-- **`repo.rs` holds the SQL apply performs** — registering a file that has landed in an
-  archive, re-pointing a source that was moved rather than copied, reading the decision that last
-  stood at a destination path, and the preflight asking which destinations are already occupied
-  and by which content (`batch_objects_at_paths`; the existence check is its key set, so the query
-  is written once; `cluster status` makes the same read). Nothing else in Canon does these
-  things. `fetch_by_path` and `BATCH_SIZE` are reached from the
-  shared source repository; the three test fixtures are **duplicated** rather than shared, because
-  the tests that stayed there use them too.
-- **The contentless law applies to apply's archive conflicts and to cluster's skip set**, via the
-  archived-ness SQL — empty files travel with their directories rather than being skipped as "already
-  archived", so a verbatim directory copy stays faithful. It applies to **generate's duplicate gate**
-  too (`find_source_duplicates`, through `is_contentless_size`): a duplicate is an identity claim,
-  so empty files never form a group and never refuse the run; they stay ordinary lock entries,
-  nothing set aside. It does not apply to apply's
-  path-collision checks (existence, not identity). See the law's block in the top-level CLAUDE.md.
-- **`ops/receipt.rs` exists to hold apply's two receipt document shapes** — a seventh stratum for
-  two structs, because neither alternative works: `domain.rs` is illegal for them (`ApplyReceipt`
-  holds `ReceiptMeta` from the ops layer, which domain may not reference), and `ops/execute.rs` is
-  already the subsystem's largest file. Only `[meta]` is shared with other commands' receipts;
-  `write_receipt` is generic and never inspects a body, which is what lets each command own its own.
-  It also holds the **extraction ledger's round-trip corpus** — tests that run a real apply and then
-  reindex it, proving a backfilled row is indistinguishable from a forward-recorded one. They cannot
-  live beside `reindex_extractions` in core, because they name the transfer types and core may not
-  name a subsystem; they exercise nothing in this file, and are here because this is the smallest
-  file in the subsystem that can hold them.
-- **The three destination preflight helpers live in `ops/plan.rs`, not the shared filesystem layer**
-  — `check_destination_writable` (is the destination writable, or its nearest existing ancestor),
-  `ensure_parent_dir`, and the ancestor-collision family (`check_ancestor_collisions`,
-  `ancestor_directories`, `blocking_file`: a file standing where a destination's directory has to
-  go). Apply is the only caller of any of them, and all answer the question this module already
-  owns: what stands in the way. `ensure_parent_dir` is reached from `ops/execute.rs` along the
-  existing `execute → plan` edge, so the DAG is unchanged. Note `ensure_parent_dir_existing_noop`'s
-  real guard is its `unwrap`, not its assertion: it pins the `create_dir_all`-over-`create_dir`
-  choice, and swapping them fails it — the assertion alone would pass against anything.
-- **A staleness site owns its headline and its retry, and nothing else** —
-  `ops/plan.rs::staleness_lines` composes the listing, the truncation and the remedy;
-  `cli/apply.rs`'s preflight refusal, `cli/apply.rs`'s during-run skip display and
-  `ops/execute.rs`'s pre-transfer bail each print their own first line, then that body. Two things
-  differ in kind and so stay with the sites. The **headline**: two of these are refusals and one is
-  a report of what a run passed over. The **retry**: the two refusals transferred nothing, so
-  re-observe-refresh-reapply is their whole story, while the skip display reports a run that already
-  moved files — a plain re-apply there would collide with everything it placed, so that site appends
-  `canon apply --resume`. Everything between is shared, which is what lets one test pin what all
-  three say. The body lives in ops because the third printer *is* ops: it assembles its message
-  before `bail!` carries it out of the layer, and cannot reach an interface helper. `STALE_SHOWN`
-  keys both the truncation and the remedy arm, because the guarantee is that a list the user can see
-  in full is a list the remedy can hand back; past it the whole-root remedy stands alone, since a
-  command naming *some* of the stale files fixes nothing and reads as if it fixed everything. Only
-  the bail's output is reachable from a test
-  (`the_pre_transfer_bail_prints_the_shared_staleness_body`); the two `cli` printers speak through
-  `eprintln!` and are unpinned in-process — a stated gap, not a covered one.
-- **A resume registers a row only for what the disk is shown to hold.** `classify_resume_entries`
-  stays pure filesystem; `plan_apply` then reads each right-sized destination in two steps. A
-  present row with the entry's own object settles it with no disk read: counted as at the
-  destination, nothing written (`row_vouches_for`, which `cluster status` asks too, so a report
-  never says "accounted for" over what `--resume` would turn away). Anything else (no row, a
-  tombstone, another object, no object) has its destination hashed against the lock: equal is
-  *proven*, and `execute_apply` registers it from the file's own metadata and records it in this
-  run's receipt and extraction ledger, since no earlier receipt lists it; different is refused
-  before any transfer, beside the size refusal. Verifier
-  `a_same_size_destination_with_other_content_is_refused`; the two readers agree in
-  `status_and_resume_agree_about_a_same_size_destination`; the record is
-  `a_proven_entry_is_in_the_receipt_and_the_ledger`. **Where it does not apply**: a row that vouches
-  is believed, so bytes that changed behind a correct row are not seen; an entry with no recorded
-  hash reads as different; and a proven entry's receipt item carries the run's origin disposition,
-  though a resume never removes an origin that still stands.
-- **A relocation re-points the origin's row only where no row holds the destination.**
-  `record_relocation` asks `source_exists_at_path`, which counts tombstones: the set
-  `UNIQUE(root_id, rel_path)` enforces. Where a row stands it clears the origin and registers the
-  destination through `insert_destination`, which settles any row at the path, the route a copy and a
-  cross-device move already take. Preflight asks only for present rows, so the write may not assume a
-  free path. Every index step after a placement reports through `index_not_updated`, which says where
-  the file now is and that a resume registers it. Verifiers `a_move_onto_a_deleted_path_succeeds`, and
-  `a_relocation_with_no_row_at_the_destination_keeps_its_one_row` as its allowed case. **Where it does
-  not apply**: scan's moved arm deletes a tombstone at the path and re-points the row by its own
-  code in `scan/repo.rs`, a separate spelling.
-- **Ctrl-C: the interface installs, ops reads, the interface answers.** `cli/apply.rs` calls
-  `execute::setup_interrupt_flag` just before `execute_apply` — after the confirmation, so a press at
-  the prompt keeps its default — and passes the flag; `None` in `ApplyExecuteParams` means no signal
-  handling, and `ApplyOptions::handle_interrupts` is false for the interface tests that call `run`, so
-  those tests never register one (the callers are listed exactly by
-  `only_the_interface_and_the_signal_test_install_the_handler`). The two registrations in `setup_interrupt_flag` are
-  order-bound: the conditional default first, then the flag, so the first press arms and the second
-  ends the process (pinned by `a_first_interrupt_sets_the_flag_and_a_process_survives_it`, the one
-  test that raises a real SIGINT, once). Both sweeps and the loop read the flag; a press before the
-  first transfer ends the run with nothing moved or recorded (the entries a resume proved included;
-  the next resume proves them again), settled `interrupted` with no receipt, and a sweep
-  that stopped early refuses nothing, its list being partial. Ops cannot print and the loop reads the
-  flag only when a file ends, so the first press is answered at once by a thread in the interface
-  that also states the cost of a second one: the receipt is written after the loop, so a hard stop
-  writes none. `apply_command` takes the run's `TransferMode`: a line that finishes a stopped
-  `--move` must say `--move`, or it runs as a copy.
-- **Extraction rows are written by `ops/execute.rs` right after the transfer loop**, through the
-  same `build_extraction_rows` helper the ledger's backfill path uses — sharing the code, not just
-  the shape, is what makes a backfilled row indistinguishable from a forward-recorded one.
-- **`cli/apply.rs`'s violation blocks repeat a rendering shape with no shared helper** — most of
-  them the full count/first-N/ellipsis/remediation form, the rest count-only or listed in full. The
-  *gate* is correctly interface; only the renderer wants extracting. Recorded, not scheduled.
-- **An apply reports three per-source disk sweeps, and the boundary between the last two is
-  load-bearing** — planning's existence/readability sweep (`ops/plan.rs`, silent in resume mode),
-  then execute's readability sweep and its lock-agreement sweep, which stat and read every source's
-  head. Each is a round-trip per source, which is what the reporting is for. The last two are not
-  to be fused into one pass, however tempting the single count is: the readability sweep exists to
-  refuse an unreadable source *before* any content is read, and fusing them would make that refusal
-  cost a full head-read pass on a network volume — error precedence would survive, cost precedence
-  would not. `ValidationSweep` names which sweep is running; ops never spells the label.
-- **Two progress traits with one shape, deliberately not unified** — `TransferProgress`
-  (`ops/execute.rs`) and `PlanProgress` (`ops/plan.rs`). Unifying them means a supertrait, and a
-  supertrait would break what makes the validation methods safe to have added at all: they carry
-  default no-op bodies, so an implementation written before the sweeps had a voice still compiles.
-  `NoopProgress` in `ops/execute.rs`'s tests is the standing proof — it implements only the four
-  transfer-loop methods, so giving any validation method a body in the trait breaks the build. The
-  DAG forbids the other direction anyway (`plan` may not name `execute`). Relocate on a third sweep,
-  or when the two CLI implementations diverge in more than their labels.
+**Trigger**: an apply was interrupted or killed, or ended with the status `partial`, and the
+user runs `canon apply <manifest> --resume`.
+
+**Main success scenario**:
+
+1. The user runs `canon apply <manifest> --resume`, with the transfer mode of the first run.
+2. Canon makes the checks of R1 step 7 and computes the destination of every entry.
+3. Canon examines each destination (ARCHIVE-37): the entry is registered, a file is there and
+   the entry is not registered, or no file is there.
+4. Canon compares the content of each file of an entry that is not registered with the content
+   hash that the lock holds. The content is the same.
+5. Canon checks the entries that it is about to transfer as in R1 step 8.
+6. Canon shows the summary and asks for confirmation, and the user confirms.
+7. Canon records the decision, registers the files that step 4 verified, and transfers the
+   entries that have no file at their destination.
+8. Canon writes the receipt, which lists the entries that this run placed and registered, or
+   verified and registered. It writes the rows of the index of past transfers and sets the
+   terminal status.
+
+**Extensions**:
+
+- 1a. The user gives `--dry-run`: Canon shows what the resume would do and records nothing.
+- 1b. Canon printed the command that continues the run: the command holds the transfer mode of
+  that run (ARCHIVE-36).
+- 3a. A file at a destination has not the size of its entry: Canon refuses before any
+  transfer (ARCHIVE-38). The user examines the file.
+- 4a. The content of a file differs from the content hash that the lock holds, or the lock
+  holds no content hash for the entry: Canon refuses before any transfer (ARCHIVE-38).
+- 5a. The content of an entry that Canon is about to transfer has an archive copy: Canon
+  refuses as in R1-8e. Canon does not make this check for an entry that is registered
+  (ARCHIVE-40).
+- 7a. The user interrupts before the first transfer: Canon transfers nothing, registers
+  nothing, and writes no receipt (ARCHIVE-35). The next resume verifies the same files again.
+- 7b. The run ends again before every entry is placed and registered: the user resumes again.
+
+## Use case R6: verify that a manifest omitted nothing
+
+**Primary actor**: the user.
+
+**Stakeholders and interests**:
+
+- The user archived the last unresolved content of a location and wants to know that nothing
+  is left behind, before the user excludes or deletes the location (T2, T4) or retires the
+  root (L1, L2). An entry that is counted as registered while its file is not there, or a
+  source of the location that the manifest left out without notice, can cost a file.
+
+**Preconditions**: a manifest was generated with the location as its scope, and applied (R1).
+
+**Minimal guarantee**:
+
+- MG1: `cluster status` changes no file (ARCHIVE-C1).
+- MG2: Canon counts an entry as registered only by the rule that a resume uses (ARCHIVE-37).
+- MG3: Canon assigns each entry to exactly one class (ARCHIVE-41).
+- MG4: Canon states no command as the next step that would be refused for a cause that
+  `cluster status` examines (ARCHIVE-43).
+
+**Success guarantee**:
+
+- SG1: the user has the number of entries in each class (ARCHIVE-41), and each entry that
+  needs attention with its cause.
+- SG2: the user has the next step, or for each cause that stops it the remedy (ARCHIVE-44).
+
+**Trigger**: the user applied a manifest for the residual of a location and runs `canon
+cluster status <manifest>`.
+
+**Main success scenario**:
+
+1. The user runs `canon cluster status <manifest>`.
+2. Canon reads the manifest and the lock, and checks that the lock is the one that the
+   manifest records.
+3. Canon resolves the recorded scope. It states each path that is not confirmed, and each
+   suspended root that an apply or a refresh would meet.
+4. Canon computes the destination of each entry in the time zone of the lock (A5), and assigns
+   each entry to one class.
+5. Canon prints the manifest, the destination, the pattern, the number of entries, the time
+   zone, the entries that need attention with their cause, and the number of entries in each
+   class.
+6. Every entry is registered. Canon states no next step.
+7. The user scans the location (G2) and reads the summary of the scan.
+8. The user excludes or deletes the location, or retires the root.
+
+**Extensions**:
+
+- 2a. The lock is absent: Canon states which of two cases holds, the lock is lost or the last
+  refresh selected nothing, and the step for that case (ARCHIVE-44). The lock is there and
+  cannot be read: Canon reports the error.
+- 2b. The lock is not the one that the manifest records, or has an earlier format: Canon
+  states it, and states `cluster refresh` where a refresh would run (ARCHIVE-43).
+- 2c. The lock records no time zone that Canon can interpret: Canon computes no destination
+  and states no count (ARCHIVE-14).
+- 3a. The recorded time zone differs from the time zone of the lock: Canon states it and
+  states `cluster refresh`. This stops no apply (ARCHIVE-13).
+- 3b. No path of the recorded scope is confirmed: Canon states the paths (ARCHIVE-42). Where
+  this stops the next step, Canon states that the user scans the paths or edits the scope
+  (ARCHIVE-44).
+- 4a. Canon cannot interpret the pattern, or the destination directory does not lie inside the
+  archive root: Canon states it with its remedy, and does not state `canon apply` as the next step.
+- 4b. Entries have no destination: Canon states each cause with the number of entries
+  (EXPR-20) and the remedy by cause (ARCHIVE-29).
+- 4c. A file of the size of the entry is at a destination and the index does not record it
+  there: Canon marks the entry `NOT CONFIRMED` and states `canon apply --resume`, where an
+  apply would run.
+- 4d. A file of another size is at a destination: Canon states it.
+- 4e. An entry is in the class of a missing origin: Canon states it, and the remedy by
+  whether a refresh would run (ARCHIVE-44).
+- 6a. Entries are pending and nothing stops an apply: Canon states `canon apply` as the next
+  step.
+- 6b. A suspended root stops the apply or the refresh: Canon states for each such root which
+  command would be rejected and how to unsuspend the root, and states no step that the root
+  stops (ARCHIVE-43, ARCHIVE-44).
+- 7a. The location holds empty directories: `apply` does not transfer them (the first known
+  limitation).
+
+## Functional requirements
+
+Every requirement in these tables has priority Must have.
+
+### Selection and generation
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| ARCHIVE-1 | `cluster generate` and `cluster refresh` shall select the sources at or under the scope that match the filters and that are present, not excluded, on a root that is not suspended, and whose content Canon identified by its hash. They shall leave out a source on an archive root and a source whose content has an archive copy. Where the acknowledgement `archived` is given, they shall keep both. When `--show-archived` is given, `cluster generate` shall list the sources that it left out as already archived. | R1, R6; EXPR-26; the user documentation; register: Exclusion, Suspension. Prevents content from being archived a second time, and dismissed content from entering the archive. Prevents a lock entry without a content hash: `apply` could not compare the content of such an entry with the archive or with a file at its destination. |
+| ARCHIVE-2 | If the selection holds duplicates and the acknowledgement `duplicates` is not given, then `cluster generate` and `cluster refresh` shall refuse and shall write neither a manifest nor a lock. | R3, X3; the user documentation. Prevents two copies of one content from entering the archive without the user knowing it. |
+| ARCHIVE-3 | `cluster generate` shall record the acknowledgements that it was given in the manifest. `cluster refresh` shall use the recorded acknowledgements and shall accept no `--allow`. `apply` shall take from the recorded acknowledgements only `duplicates`. `apply` shall take every other acknowledgement from its own `--allow`. | CANON-20: an acknowledgement applies to the invocation that needs it. A refresh selects again and needs what the generation was given. `apply` selects nothing, and `duplicates` concerns the content that it is about to transfer, so that acknowledgement travels with the content. Prevents the acknowledgement `archived`, which concerns which sources a selection keeps, from permitting the transfer of content that has an archive copy (ARCHIVE-28). |
+| ARCHIVE-4 | If the directory given with `--dest` is not at or under an archive root, then `cluster generate` shall refuse. | R1; the user documentation. Prevents a manifest that no apply can carry out, and content that is recorded as archived at a place outside the archive. |
+| ARCHIVE-46 | If the directory given with `--dest` is on a suspended archive root, then `cluster generate` shall refuse, and shall say which root is suspended and how to unsuspend it. | Register: Suspension ("Any other act that is given a place on a suspended root is rejected, and the message says which root is suspended and how to unsuspend it"); L4; the user documentation. The destination is a place that the user gives. With `-O` the command would write the manifest into the suspended root. Prevents a manifest for a destination on which no apply can act, and a file written into a root that the user suspended. |
+| ARCHIVE-5 | If a manifest exists at the path that `cluster generate` would write and `--force` is not given, then `cluster generate` shall refuse and shall refer to `cluster refresh`. | R1, A5. Prevents the loss of the pattern and the notes that the user wrote into a manifest. |
+| ARCHIVE-6 | `cluster generate` shall write `{scope.rel_path}` as the pattern where the manifest records a scope, and `{source.rel_path}` otherwise. | A5-1a; the user documentation. With no edit, the files keep the directory structure in which they were found. Prevents a first apply that flattens a directory tree or makes its files collide. |
+
+### The manifest and the lock
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| ARCHIVE-7 | A manifest shall record: its format version; the query; the scope, as a list of paths; the time zone; the acknowledgements; the pattern; the destination archive root and the destination directory; the time of its generation; the hash of its lock; a summary of the selection; and the notes of the user. Where the generation had no scope, the manifest shall record no scope. The summary shall hold the number of sources, the number per root, and the number of sources that have no archive copy, as the command printed them. | R1, A5; CANON-14; the user documentation. EXPR-8 states the form of the recorded query, and EXPR-25 the lines under the count. The manifest is what the user reviews before the apply. Prevents a refresh on another day or another machine from selecting by something that the manifest does not show. |
+| ARCHIVE-8 | The lock shall hold a header and one entry for each selected source. The header shall hold the confirmed paths of the recorded scope and the time zone. An entry shall hold the source, what ARCHIVE-25 compares, and the content hash. Where the header holds a scope, an entry shall also hold the path of the source relative to the scope (CORE-9). The lock shall hold no fact and no destination. | R1, A5; CORE-7, CORE-9, EXPR-18, EXPR-19; the user documentation. A fact can be looked up when the pattern is evaluated. The path relative to the scope cannot: it depends on the scope that the user gave, and not on where the files are. Prevents a file from being placed by a fact that was corrected after the generation, and a path relative to the scope that each reader computes again and differently. |
+| ARCHIVE-9 | Canon shall not change a lock after it is written. `cluster refresh` shall write a new lock. If the hash of the lock differs from the hash that the manifest records, then `apply` shall refuse and shall refer to `cluster refresh`. | R1-MG4; ARCHIVE-D1. Prevents an apply of entries that no generation or refresh selected: a lock that was edited, cut short, or left from another manifest. |
+| ARCHIVE-10 | `apply` and `cluster status` shall take the entries, the scope and the time zone from the lock. They shall select no source, and shall resolve no scope for the entries, for the placement or for the scope of the decision. `cluster status` shall resolve the recorded scope only to state the paths that are not confirmed and the suspended roots (ARCHIVE-42), and to decide whether a refresh would run (ARCHIVE-43, ARCHIVE-44). A change of the recorded query, the recorded scope, the recorded time zone or the recorded acknowledgements shall take effect at the next refresh. A change of the pattern or of the destination directory shall take effect at the next `apply` or `cluster status`. The scope of the decision of an `apply` shall be the scope that the header of the lock holds. | ARCHIVE-D1; CANON-8, CANON-28; the user documentation. The pattern says how the files are arranged and is no property of the selection. Prevents an edit of the scope from changing where files are placed without changing which files are selected, and a decision that records a scope other than the one that selected its files. |
+| ARCHIVE-11 | `cluster refresh` shall replace the summary of the selection in the manifest, and shall keep the notes, `[options]` and `[output]` as they are. | R1-5a; the user documentation. Prevents a refresh from removing the reasons and the arrangement that the user wrote. |
+| ARCHIVE-12 | If the format version of a manifest is later than the version that this Canon writes, then every command that reads the manifest shall refuse and shall state that a later version of Canon is needed, also where Canon cannot interpret the rest of the manifest. If a manifest records its scope as one text instead of a list, then Canon shall refuse the manifest and shall state how to write the scope as a list. This holds also where the text holds one path. Canon shall not split the text into paths. An earlier format recorded several paths in one text. Canon shall not convert a lock of an earlier format: a refresh writes a new lock. | R1-7a; context of use: another version of Canon. A change of the version announces a change of the format, so the manifest that most needs the statement is one that Canon cannot interpret. Splitting the text is a guess about where files are placed: the name of a directory can hold the separator. To decide which texts are safe to take as one path is the same guess. Prevents a manifest that is refused for a detail of its form while the cause is its version, and files placed by a scope that Canon guessed. |
+| ARCHIVE-13 | `cluster generate` shall record the time zone of the machine in the manifest and in the lock, as a time zone given by its name, with its rules for daylight saving time, and never as a fixed offset. If the time zone of the machine has no name that Canon can record, then `cluster generate` shall refuse. `cluster refresh` shall select in the recorded time zone and shall write the recorded time zone into the lock. Where the manifest records no time zone, `cluster refresh` shall use the time zone of the machine and shall write that time zone into the manifest. If the manifest records no time zone and the time zone of the machine has no name that Canon can record, then `cluster refresh` shall refuse. When a refresh writes a time zone other than the time zone of the lock that it replaces, and the selection depended on the time zone (EXPR-14), `cluster refresh` shall state that the selection can have changed. Where the recorded time zone differs from the time zone of the lock, `cluster status` shall state the difference and shall state `cluster refresh`, and `apply` shall not refuse for that reason. | CANON-28, CORE-17, EXPR-14; the user documentation. The time zone is an input of the selection and of the placement, beside the query and the scope, so the manifest records it and a refresh takes it from there. Prevents a refresh on another machine from changing, without notice, which sources a recorded query selects and where the pattern places them. |
+| ARCHIVE-14 | If the lock has no header, then `apply` shall refuse, whatever the pattern is, and shall refer to `cluster refresh`. If the lock records no time zone that Canon can interpret on this machine, then `apply` shall refuse, and `cluster status` shall compute no destination and shall state no count of entries per class. | CANON-8, CANON-28; EXPR-19. A lock without a header holds no scope for the decision. Prevents an apply on a scope that is recorded as a global one, a placement that depends on the machine on which the command runs, and a count of zero that nothing measured. |
+
+### Refresh
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| ARCHIVE-15 | When a path of the recorded scope is under no root, or is below a root and has no known sources (CORE-7), `cluster refresh` shall state the path and which of the two holds before it selects (CANON-4), shall proceed with the confirmed paths, and shall keep the path in the manifest as the user wrote it. `cluster refresh` shall write each confirmed path into the manifest in the form that the index stores (CANON-5). | CORE-7, CANON-4, CANON-5; R1-5a. Nothing tells Canon what a path that it cannot confirm was meant to be. Prevents a refresh from narrowing the scope in the file of the user without notice. A path in another Unicode normalization form is corrected in the manifest itself. |
+| ARCHIVE-16 | If a manifest records a scope, no path of it is confirmed, and at least one path is below a root and has no known sources, then `cluster refresh` shall refuse, shall state each such path, and shall state both remedies: to scan the paths, and to edit the scope. The scan comes first. Where every path of the recorded scope is under no root, `cluster refresh` shall not refuse for that reason. Where a path of the recorded scope is on a suspended root, `cluster refresh` shall refuse by ARCHIVE-17 and not by this requirement. | CORE-7, CORE-8, CANON-3; R1-5b. A scope of which nothing is kept must not read as a narrowed scope. A suspension takes precedence over this refusal: a path on a suspended root can be confirmed once the root is unsuspended, so the scan and the edit can be the wrong remedies before that. Nothing on disk tells a directory that was never scanned from a wrong path, so the scan is offered before the edit. A refresh is the way to repair a manifest whose root was removed, so a refusal there would leave the user without a command to repair it. |
+| ARCHIVE-17 | If a path of the recorded scope is on a suspended root, then `cluster refresh` shall refuse before it selects, shall change neither the manifest nor the lock, and shall state that both are unchanged. It shall refuse also where other paths of the recorded scope are on roots that are not suspended. | Register: Suspension; L4; R1-5b. A path given as an argument holds for one run, and is left out beside others. A recorded scope declares what the manifest gathers. Prevents a lock that was selected from a part of the recorded scope and reads as the whole. |
+| ARCHIVE-18 | `cluster refresh` shall not refuse because the destination archive root is suspended, or because an entry of the lock that it replaces is on a suspended root. | Register: Suspension ("an act or a view that covers more than the suspended root leaves that root out"); ARCHIVE-1. A refresh acts on neither: it selects from roots that are not suspended, and it writes nothing to the destination. A refresh that leaves the entries on suspended roots out is what makes the apply possible. |
+| ARCHIVE-19 | If Canon cannot interpret the recorded time zone or the recorded query, or a key of the recorded query is of mixed type (EXPR-10), then `cluster refresh` shall refuse before it selects, and shall state every such cause with its remedy. The refusal of ARCHIVE-13 for a manifest that records no time zone is one of these causes. For a recorded query that Canon cannot interpret, the remedy shall be `cluster refresh --edit`. For a key of mixed type, the remedy shall be the `canon facts convert` command and then a refresh without `--edit`. Where both hold, one line shall give both steps. For a recorded time zone that Canon cannot interpret, the remedy shall be to edit the line of the time zone, or to delete the line so that the refresh takes the time zone of the machine. | CANON-26, EXPR-10, EXPR-12; R1-5b; the user documentation (the header of the manifest). Prevents one run per cause, and advice to edit a query that is correct. |
+| ARCHIVE-20 | When `cluster refresh` selects no source, it shall remove the lock and shall record in the manifest, as an empty hash of the lock, that the selection is empty. | R1-5c; the user documentation. Prevents an apply of the entries of an earlier selection, and lets `cluster status` tell a lock that is lost from a selection that is empty (ARCHIVE-44). |
+
+### Apply: the checks before the transfer
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| ARCHIVE-21 | `apply` shall transfer no file before every check of ARCHIVE-22 to ARCHIVE-29 has passed for every entry. If a check fails, then `apply` shall transfer nothing, and shall state the entries that fail the check or their number. `apply` shall make the checks of ARCHIVE-9, ARCHIVE-12, ARCHIVE-14, ARCHIVE-22 and ARCHIVE-23, and the check that the destination directory lies inside the archive root (CORE-10), before it shows the summary or asks for confirmation. Where one of these fails, `apply` shall record no decision. | R1-MG3; the user documentation ("stops with nothing moved if a check fails"); CORE-23. Prevents a transfer that stops halfway on a cause that was known at the start, and a decision for a run that the state of the manifest ruled out. |
+| ARCHIVE-22 | If the lock is absent, then `apply` shall refuse, shall refer to `cluster status`, and shall state no cause for the absence. If the lock is there and cannot be read, then `apply` shall report an error, and shall not treat the lock as absent. | CANON-17 (no inferred reason); R1-7b. A lock is absent because it is lost or because the last refresh selected nothing, and the remedies differ. `cluster status` states which holds (ARCHIVE-44). A lock that cannot be read is not absent. Prevents a lock that cannot be read from being reported as absent, which sends the user to a refresh that replaces it. |
+| ARCHIVE-23 | If the source of an entry is on a suspended root, or the destination archive root is suspended, then `apply` shall refuse and shall say which root is suspended and how to unsuspend it. This holds with `--dry-run`, with `--resume` and with `--yes`. `apply` shall decide by the root on which the index holds the source now, and not by the root that the lock records. With `--root`, the check covers the entries that `--root` leaves. `apply` shall not refuse because a path of the recorded scope is on a suspended root. | Register: Suspension ("Nothing is done on a suspended root"); L4; the user documentation ("`apply` at either end"). The lock records where a source was. Whether a root is suspended is a question about now. `apply` does not use the recorded scope (ARCHIVE-10). Prevents a transfer from or into a root that the user suspended. |
+| ARCHIVE-24 | If the source of an entry that `apply` is about to transfer, or whose file a resume verifies (ARCHIVE-37), is excluded or has no content hash when `apply` runs, then `apply` shall refuse. If the root of the destination is no archive root, then `apply` shall refuse. In a resume, the entries that `apply` is about to transfer are the entries that are not registered and have no file at their destination. | Register: Exclusion; the user documentation ("Blocks if manifest has excluded"); ARCHIVE-1, ARCHIVE-4; CANON-Q2; ARCHIVE-Q4. Prevents content that the user dismissed after the generation from entering the archive, and a transfer to a place that is no longer in the archive. An entry that is registered is in the archive already and is recorded there. Prevents a resume that refuses for such an entry, which would stop the completion of the manifest (CANON-Q2) for an entry that `cluster status` counts as registered (ARCHIVE-Q4). |
+| ARCHIVE-25 | `apply` shall transfer the file of an entry only where the entry is not stale. An entry is stale by the index where the index no longer holds the source as present at the recorded path, or recorded a change of the size or the modification time of the source after the lock was written. An entry is stale by the disk where the origin has not the size, the modification time and the partial hash that the lock records. A run that transfers shall make the check by the disk for every entry that it is about to transfer (ARCHIVE-24), before the first transfer. Facts do not make an entry stale. If an entry that `apply` is about to transfer is stale, or its origin is missing or cannot be read, then `apply` shall refuse and shall list those entries. | R1-MG4; the user documentation; CANON-Q2; ARCHIVE-Q4. The lock holds what the user reviewed. Prevents the transfer of a file whose content is not the content that was selected, and its registration under the content hash of the earlier content. After a rename the index holds the source at the destination, and after a move to another storage device it holds the origin as deleted. After a run in a moving transfer mode was killed, the origin of an entry whose file the resume verifies can be removed, and a scan then records it as deleted. A resume registers such a file only where its content is the content hash of the lock (ARCHIVE-37, ARCHIVE-38). Prevents a check over the entries that are registered or verified, which would refuse every resume of a run in a moving transfer mode. |
+| ARCHIVE-26 | Where `apply` states the remedy for stale entries, the remedy shall cover every stale entry: a scan, a refresh and a new apply. The scan command shall give the paths of the stale entries only where `apply` lists all of them. Otherwise it shall give the root of each stale entry. | R1-8c. A command that holds a part of the stale files repairs nothing, and reads as if it repaired all of them. |
+| ARCHIVE-27 | `apply` shall replace no file, in any transfer mode. If a file exists at a destination, the index holds a present source at a destination, two entries have the same destination, a file stands at a path at which a destination needs a directory, or the destination cannot be written, then `apply` shall refuse. In a resume, the first two conditions do not apply: ARCHIVE-37 and ARCHIVE-38 decide for an entry that is registered or that has a file at its destination. | R1-MG1; CANON-24; the user documentation ("No mode overwrites"). Prevents the loss of a file in the archive, and of one of two files that the pattern places at the same path. |
+| ARCHIVE-28 | If the content of an entry has an archive copy and the matching acknowledgement is not given, then `apply` shall refuse. The acknowledgement is `duplicates` where a copy is on the destination archive root. It is `cross-archive-duplicates` where every copy is on another archive root. Where the content has a copy on the destination archive root and a copy on another archive root, the copy on the destination archive root decides. | R1-8e; CANON-20, CANON-23; the user documentation. Prevents a second copy of one content in the archive without the user knowing it, and the acknowledgement for a copy in another archive from permitting a duplicate inside the destination archive. |
+| ARCHIVE-29 | If an entry has no destination, then `apply` shall refuse (EXPR-20). The remedy that `apply` and `cluster status` state for entries without a destination shall follow the cause. Where sources have no value for a fact, the remedy shall be to import the fact, to change the pattern, or to add the filter of EXPR-20 to the recorded query and refresh. Where a time is coarser than a modifier needs, the remedy shall be a coarser modifier in the pattern, which needs no refresh, or that filter. Where the pattern uses `{scope.rel_path}` and the lock has a format from before Canon recorded that path, the remedy shall be a refresh, and only where the recorded scope has a confirmed path. Where the pattern uses `{scope.rel_path}` and the lock was built while the manifest recorded no scope, the remedy shall be `{source.rel_path}` in the pattern, or a scope in the manifest and a refresh. The remedy for a missing path relative to the scope shall never be an import of facts. Where a value cannot be one name, or a destination does not lie inside the destination directory, the remedy shall be a change of the pattern. `apply` and `cluster status` shall decide between the two causes of a missing path relative to the scope by the lock as a whole, and not by the entries that `--root` leaves. Where a missing scope and a missing fact occur together, the remedy for the scope shall come first. For the same cause, `apply` and `cluster status` shall state the same remedy. | A5-4a to A5-4c; EXPR-19, EXPR-20, EXPR-D6; the user documentation. A missing scope and a missing fact have opposite remedies. Prevents a remedy that cannot work: a refresh that writes the same lock again, or an import of facts for a path that is no fact. |
+
+### Apply: the transfer and the record
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| ARCHIVE-30 | `apply` shall leave every origin in place, unless a moving transfer mode is given. With `--rename`, `apply` shall rename each file. If a destination is on another storage device than its origin, then the rename fails, and `apply` shall not copy the file instead. With `--move`, `apply` shall rename each file where the destination is on the storage device of the origin, and shall copy the file and remove the origin otherwise (CORE-36). In a moving transfer mode, the confirmation shall state the mode, that the origins will be removed, and the number of files per source root. | R1-6b; CANON-18; the user documentation. Prevents the removal of files from a source root that the user did not see in the confirmation. |
+| ARCHIVE-31 | When `apply` placed a file, it shall register the file in the index as a present source at the destination, on the archive root, with the object of the entry, so that no scan is needed. That source shall not be excluded. Where the index holds at the destination a source that is recorded as deleted, `apply` shall register the placed file all the same. After a transfer in a moving transfer mode, the index shall hold no present source at the path of the origin. If `apply` placed a file and cannot register it, then `apply` shall state where the file is and that a resume registers it. | R1-SG2; CANON-13; the user documentation ("registers them, so no `scan` is needed"). To place a file in the archive is an act that the user performed and that the decision records, so the file is in consideration, also where the index held an excluded source that is recorded as deleted at that path. Prevents a file in the archive that the index does not know, an archived file that stays out of view as excluded, and a move that fails after the file was placed because the index holds an earlier record at that path. |
+| ARCHIVE-32 | The decision of an `apply` shall record the time zone of the lock. Where the user gives no `--reason`, the reason of the decision shall be the notes of the manifest. | CANON-7, CANON-28; R4; the user documentation. The notes are the reasons that the user wrote while arranging the collection. Prevents a decision without the reason that the user wrote down. |
+| ARCHIVE-33 | The receipt of an `apply` shall list each entry that the run placed and registered, and each entry whose file a resume verified and registered (ARCHIVE-39), and no other entry. It shall not list an entry whose transfer failed, was skipped or did not start. For each entry the receipt shall state: the source root and the path of the origin; the path of the destination; the content hash; the size; the modification time; and the decision that the source whose decision reference the run set (CANON-13) referenced before (CANON-9). | CANON-9, CANON-15, CANON-Q1, CANON-Q5; CORE-12, CORE-32; the user documentation. A book and a rebuild of the index of past transfers read the receipt per file. Prevents a receipt that states a file as archived that is not in the archive, and a receipt from which the origin of a file cannot be told after the source root is gone. |
+| ARCHIVE-34 | If `apply` finds an entry stale after it transferred a file, then `apply` shall skip the entry, shall continue with the other entries, and shall state the skipped entries when the run ends. The remedy that it states shall end with `canon apply --resume`. | R2; ARCHIVE-25, ARCHIVE-27. A new apply without `--resume` would be refused for every file that the run placed. Prevents advice that Canon refuses when the user follows it. |
+| ARCHIVE-35 | When the user interrupts `apply` during the transfer for the first time, `apply` shall finish the file in transfer, shall stop, shall write the receipt for the entries that it placed and registered, and shall set the status `interrupted`. It shall state at once that the run stops after the current file and that a second interrupt ends the process without a receipt. When the interrupt arrives after the confirmation and before the first transfer, `apply` shall transfer nothing, shall register nothing, shall write no receipt, and shall set the status `interrupted`. A check that an interrupt cut short shall refuse nothing. | R2; CANON-12; the user documentation. The receipt is written when the transfers end. Prevents a file that is half written at a destination, and a second interrupt by a user who does not know that it costs the receipt. A check that did not see every entry has no complete result. |
+| ARCHIVE-36 | Where Canon prints a command that continues a run of `apply`, the command shall hold the transfer mode of that run. Where Canon prints a command that holds the path of a manifest, Canon shall quote the path so that a shell passes the path as written. This is a case of CANON-26. | R2-1b; CANON-26. Prevents a move that the user continues as a copy, so that the origins stay while the user takes them as moved. Prevents a printed command that a shell cannot run, or that acts on another path, where the path of the manifest holds a space or an apostrophe. |
+
+### Resume
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| ARCHIVE-37 | A resume shall decide for each entry by what is at its destination. Where the entry is registered, the resume shall write no file for the entry. Where a file of the size of the entry is at the destination and the entry is not registered, the resume shall compare the content of the file with the content hash that the lock holds. Where the entry is not registered and no file is at the destination, the resume shall transfer the entry. `cluster status` shall count an entry as registered by the same rule. | R2; the user documentation (Resume mode); CANON-Q2. Prevents a second transfer of a file, and the registration of a file whose content nobody checked. Prevents a report that counts an entry as registered which a resume then refuses. |
+| ARCHIVE-38 | If a file at a destination has not the size of its entry, or its content differs from the content hash that the lock holds, or the lock holds no content hash for the entry, then the resume shall refuse before it transfers or registers anything. | R2-MG3; ARCHIVE-27; the user documentation ("a difference stops the run"). Prevents the registration of another file as the archived copy, and the replacement of a file that the user must examine first. |
+| ARCHIVE-39 | When a resume verified the content of a file that it found at a destination (ARCHIVE-37), it shall register the file from the file itself (ARCHIVE-31), and shall list the file in the receipt of this run and in the rows that this run writes to the index of past transfers. | R2-SG2; CANON-Q1, CANON-15; CORE-31. No receipt of an earlier run lists such a file. Prevents an archived file that no receipt lists: a rebuild of the index from the receipts would lose it, and a book could not state where it went. |
+| ARCHIVE-40 | A resume shall make the check of ARCHIVE-28 for every entry that it is about to transfer, and for no other entry. | R2-5a; ARCHIVE-28. The files that an earlier run of the manifest placed and registered are archive copies of their own content. Prevents a resume that refuses on the files of the run that it completes, and a resume that passes a duplicate which a first run would refuse. |
+
+### Cluster status
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| ARCHIVE-41 | `cluster status` shall assign each lock entry to exactly one class. The classes are: without a destination; registered; a file is at the destination and the entry is not registered; the origin is missing; pending. For an entry that has a file at its destination and is not registered, `cluster status` shall state `NOT CONFIRMED` where the file has the size of the entry, and that the size differs otherwise. The summary prints the number of registered entries as `at destination`. The counts, the list of entries that need attention and every warning shall follow from that one assignment. | R6-MG3, R6-SG1; the user documentation. Prevents a header that counts N entries above a list of N+1, for an entry that has a file of another size at its destination and no origin. |
+| ARCHIVE-42 | `cluster status` shall state for each suspended root that an apply or a refresh of the manifest would meet: the root, which command would be rejected, what of the manifest is on the root, and how to unsuspend the root. What of the manifest is on the root is a path of the recorded scope, the destination, or the origin of N sources. It shall state each such root once. Where an apply and a refresh would both meet the root, it shall state both commands. `cluster status` shall resolve the recorded scope by the scope resolution that `cluster refresh` uses (ARCHIVE-D2), and shall state each path that is not confirmed as `cluster refresh` states it (ARCHIVE-15). | Register: Suspension ("That a root is suspended is never hidden"); CORE-7; R6. A report rejects nothing, so it states what would be rejected. Prevents a report that withholds a step without the reason, and a report that leaves out, without notice, a path of the recorded scope that it cannot match to a root. |
+| ARCHIVE-43 | `cluster status` shall state a command as the next step only where that command would not be refused for a cause that `cluster status` examines, and where the command brings the manifest closer to a completed apply. The causes that stop `apply` are: an absent lock; a lock that is not the one that the manifest records; a lock without a header; a lock without a time zone that Canon can interpret on this machine; a pattern that Canon cannot interpret; entries without a destination; a destination directory that does not lie inside the archive root; a suspended root of an entry; a suspended destination archive root. The causes that stop `cluster refresh` are: a path of the recorded scope on a suspended root; a recorded scope of which nothing is kept (ARCHIVE-16); a recorded time zone or a recorded query that Canon cannot interpret; a key of mixed type in the recorded query; a manifest that records no time zone on a machine whose time zone has no name that Canon can record. `cluster status` shall state `cluster refresh` as the next step only where a refresh would run and would remove every cause that stops `apply`. The remedy that `cluster status` states for one cause (ARCHIVE-13, ARCHIVE-29, ARCHIVE-44) is not a next step. A refresh removes: an absent lock that is lost; a lock that is not the one that the manifest records; a lock without a header, without a time zone, or with a time zone that Canon cannot interpret on this machine; entries on suspended roots; and entries without a destination only where the cause is a missing path relative to the scope and the recorded scope has a confirmed path. The path relative to the scope is missing where the lock has a format from before Canon recorded that path, or where the lock was built while the manifest recorded no scope. A refresh removes none of these: a suspended destination archive root; a missing fact; a pattern that Canon cannot interpret; a destination directory that does not lie inside the archive root. `cluster status` shall state `canon apply --resume` for a file that is `NOT CONFIRMED` only where an apply would run. | R6-MG4; ARCHIVE-D4. A sentence that gives a command has the consequences of that command. Prevents a report that sends the user to a command that Canon then refuses, and to a refresh that changes nothing. |
+| ARCHIVE-44 | Where `cluster status` states no next step because a cause stops it, it shall state for each cause the remedy. For a suspended root the remedy is the command that unsuspends it. For a recorded scope of which nothing is kept the remedy is to scan the paths or to edit the scope, in that order, in a sentence that refers to the paths that were left out. For entries without a destination the remedy follows ARCHIVE-29. For a recorded time zone or a recorded query the remedy is the one that `cluster refresh` states (ARCHIVE-19). Where the lock is absent, `cluster status` shall state which holds: the lock is lost, or the last refresh selected nothing (ARCHIVE-20). Where the lock is there and cannot be read, `cluster status` shall report an error and shall state neither of the two. For a lost lock the remedy is a refresh. For an empty selection the remedy is to change the query or the scope, and not a refresh of the same query. Where an entry is in the class of a missing origin, the remedy shall follow whether a refresh would run and, if not, why not. | R6-SG2; CANON-17, CANON-Q4. A refresh of a query that selected nothing selects nothing again. Prevents a report that leaves the user with a cause and no command, and one that states the wrong one of two absences and so sends the user to the command that cannot help. |
+| ARCHIVE-45 | Where the lock is present, no entry is pending and no entry is without a destination, `cluster status` shall state no next step. Where an entry is in the class of a missing origin, or an entry has a file at its destination and is not registered, `cluster status` shall state no next step for the manifest as a whole. It shall state what ARCHIVE-43 and ARCHIVE-44 require for that entry. | R6 step 6; ARCHIVE-1, ARCHIVE-20. After an apply the selection of the same query is empty or another one, because the archived sources are left out. Prevents advice to refresh a manifest that is completely applied, which removes its lock. |
+
+## Quality requirements (ISO/IEC 25010:2023)
+
+| Id | Characteristic – sub-characteristic | Requirement | Fit criterion | Refined by |
+|---|---|---|---|---|
+| ARCHIVE-Q1 | Reliability – Fault tolerance | Invariant: `apply` shall replace no file, and shall remove no origin whose entry is not placed. | At every moment of a run, in every transfer mode, and after a failure or a kill at any point: every file that was at a destination before the run is unchanged; and for each entry the origin is in place, or the entry is placed. | ARCHIVE-27, ARCHIVE-30; CORE-36, CORE-37, CORE-Q1 |
+| ARCHIVE-Q2 | Reliability – Recoverability (CANON-Q2) | A resume shall complete an `apply` that terminated abnormally so that every entry is placed and registered. Under the recording mode `Full` and without `--no-receipt`, every file that a run of `apply` placed shall be listed in a receipt that is linked to a decision, also where that run was killed. | After a kill of `apply` at any point, a resume with the same manifest and the same transfer mode ends with every entry placed and registered. Under the recording mode `Full` and without `--no-receipt`, every file that the first run or the resume placed is then listed in a receipt that is linked to a decision. | ARCHIVE-31, ARCHIVE-35, ARCHIVE-37 to ARCHIVE-40; CANON-Q1, CANON-15 |
+| ARCHIVE-Q3 | Functional suitability – Functional correctness | The lock shall depend only on the recorded query, the recorded scope, the recorded time zone, the recorded acknowledgements and the index. | `cluster generate`, and a `cluster refresh` of the manifest that it wrote, write the same lock, byte for byte, where the index did not change. This holds on another machine and in another time zone. | ARCHIVE-10, ARCHIVE-13, ARCHIVE-D2; CANON-28, EXPR-Q2 |
+| ARCHIVE-Q4 | Interaction capability – Self-descriptiveness | What `cluster status` states shall agree with what `apply` and `cluster refresh` do. | For every state of a manifest, its lock and the index: a command that `cluster status` states as the next step is not refused for a cause of ARCHIVE-43; an entry that `cluster status` counts as registered is neither transferred nor refused by a resume; and where `cluster status` states no next step for a cause, it states the remedy for that cause. | ARCHIVE-37, ARCHIVE-41 to ARCHIVE-45, ARCHIVE-D4 |
+
+## Constraints
+
+| Id | Constraint | Derived from |
+|---|---|---|
+| ARCHIVE-C1 | Frame condition: archive shall create, change or delete nothing in a root, except: the files that `apply` places at destinations, with the directories that they need; the origins that `apply` removes in a moving transfer mode; receipt files in a `.canon-ledger/` directory in the destination archive root, at the place that the layout setting gives (CORE-29); and a manifest with its lock where the user has them written inside a root. `cluster generate`, `cluster refresh` and `cluster status` shall create, change or delete no other file than a manifest and its lock. | R1-MG1; ARCHIVE-27, ARCHIVE-30; CANON-10, CORE-29; the user documentation |
+
+## Known limitations (accepted risks)
+
+- `apply` transfers files only. An empty directory is not transferred (the gap of R6 on the
+  map).
+- A run that is killed, or that the user ends with a second interrupt, writes no receipt. Its
+  decision keeps the status `started`.
+- A file that a killed run placed and did not register is unknown to the index until a resume
+  registers it. A scan of the archive root before the resume indexes the file as a new source.
+- A resume relies on the index for an entry that is registered: it does not read the content of
+  the file. A change of the content after the registration that keeps the size of the file is
+  not detected.
+- `apply --dry-run` does not read the content of the origins. A file that changed since the
+  last scan is detected only by a run that transfers.
+- `cluster status` does not examine every check of `apply`. A stated `canon apply` can still
+  be refused: for an entry that is stale, excluded or without a content hash, for an occupied
+  destination, for content that has an archive copy, or because the root of the destination is
+  no archive root.
+- `cluster status` examines suspended roots over all entries. An `apply --root` can run where
+  `cluster status` stated no step.
+- Where `cluster status` states a refresh as the next step for entries whose path relative to
+  the scope is missing, it does not take into account whether the pattern also uses a fact that
+  some sources have no value for. `apply` then still refuses after the refresh.
+- For a file of another size at a destination, `cluster status` states no remedy.
+- `--rename` and `--move` are available on Unix only.
+- Where a later version of Canon gives a recorded query another meaning, Canon converts
+  nothing and states nothing. A refresh selects by the meaning of the version that runs it.
+
+## Interfaces
+
+- Commands: `canon cluster generate`, `canon cluster refresh`, `canon cluster status` and
+  `canon apply`. The user documentation states the flags.
+- Files: the manifest (`.toml`), which the user edits, and the lock (`.lock`) beside it. The
+  receipt of an `apply` is in a `.canon-ledger/` directory in the destination archive root, at
+  the place that the layout setting gives (CANON-10, CORE-29).
+- The scope and the recorded scope are resolved by `core` (CORE-4 to CORE-9). Copying and
+  moving a file are requirements of `core` (CORE-36 to CORE-39). The receipt and the index of
+  past transfers are requirements of `core` (CORE-27 to CORE-35). Archive defines the body of
+  the receipt of an `apply` (ARCHIVE-33).
+- The filters, the pattern and the destinations are requirements of `expr` (EXPR-8, EXPR-15 to
+  EXPR-20). The lines under the count of `cluster generate` and `cluster refresh` are
+  requirements of `expr` (EXPR-23 to EXPR-25).
+- Archive depends on `core` and `expr`. The rebuild of the index of past transfers (CORE-32)
+  and a book (CORE-12) read the body of the receipt of an `apply`, which archive defines
+  (ARCHIVE-33).
+
+## Architecture decisions
+
+| Id | Decision | Rationale |
+|---|---|---|
+| ARCHIVE-D1 | The manifest is the intent that the user edits. The lock is the settled result. Only `cluster generate` and `cluster refresh` write a lock, and they settle in it what depends on the selection: the entries, the confirmed scope, the path of each entry relative to the scope, and the time zone. `apply` and `cluster status` carry out and report a lock that is already built. | An edit of the scope, the query or the time zone takes effect together with the selection, at a refresh. Otherwise an edit would change where files are placed and not which files are selected, and half of the edit would take effect without notice. What the user reviewed with `cluster status` or with a dry run is what `apply` transfers. |
+| ARCHIVE-D2 | One function computes the entries of the lock, with the path relative to the scope, for `cluster generate` and for `cluster refresh`. `cluster generate`, `cluster refresh` and `cluster status` resolve the recorded scope through the same scope resolution of `core`. | ARCHIVE-Q3 holds by construction. Two implementations of the same computation come to differ, and a generation and a refresh would then disagree about one manifest. A reader that matches the paths of the recorded scope to roots on its own leaves out a path that it cannot match, without notice. |
+| ARCHIVE-D3 | `cluster generate` and `cluster refresh` write the lock and synchronize it to storage. They compute its hash from the written file. They then write the manifest with that hash and synchronize it to storage. | In any other order the manifest can record the hash of bytes that were never on disk, or of a lock that did not survive a loss of power. Every later `apply` then refuses the two files (ARCHIVE-9). |
+| ARCHIVE-D4 | The causes that stop `apply` or `cluster refresh` for the state of a manifest are one enumerated set in the domain layer. Each cause stops exactly one of the two commands. `cluster status` derives from that set the next step and the remedy for each cause of the set, with a case for every member and no default case. The classes of single entries (ARCHIVE-41) are not members of the set. Where an entry is in the class of a missing origin, or has a file at its destination and is not registered, `cluster status` withholds the next step by that class (ARCHIVE-45). The answer whether an entry is registered, and the number of entries on suspended roots, are each computed in one place that `apply` and `cluster status` both use. | CANON-C8. A next step that is computed from conditions of its own omits causes for which `apply` refuses, and the report then states a command that Canon refuses. |
+| ARCHIVE-D5 | `cluster generate` and `cluster refresh` select their sources through the shared selection of `expr`. After that selection, they leave out the sources whose content has an archive copy, by a rule of their own (ARCHIVE-1). This rule deviates from CANON-C8 for the selection of sources. EXPR-26 permits a rule that the specification of a command states. | The rule applies after the selection, so that the two commands can count and list the sources that it leaves out (ARCHIVE-1, `--show-archived`). The rest of the selection has one owner (CANON-C8), so that what the user acts on is what the user saw (register: Selection). |
+| ARCHIVE-D6 | `apply` checks that every origin can be read before it reads the content of any origin for the check of ARCHIVE-25. The two checks are two passes over the entries, and each reports its progress. | On a network share each pass costs one round trip per file. A refusal for an origin that cannot be read must not cost a read of the head of every file. |
+| ARCHIVE-D7 | The interface layer installs the handler for an interrupt, after the confirmation. The operations layer reads the interrupt between two files. The interface layer answers the first interrupt at once. | CANON-C2: only the interface layer writes to the terminal. The operations layer notices an interrupt only when a file ends, which can take long for a large file. An interrupt at the confirmation keeps its usual effect and ends the process. |
+| ARCHIVE-D9 | A refresh that is refused for a path of the recorded scope on a suspended root, for the recorded time zone or for the recorded query is one typed result that is built from its causes. The text of the refusal, and whether the refusal is a negative result (CANON-19) or an error, both derive from the causes. A refresh that is refused because no path of the recorded scope is kept (ARCHIVE-16) is an error, as the same refusal is for a path given as an argument (CANON-3). | A refused refresh can hold several causes, of which some are negative results and some are errors. A text alone does not tell which of the two the refusal is. Derived from the same causes, the text and the exit status cannot disagree. A scope of which nothing is kept makes the refusal an error whatever the other causes are, so that refusal needs no derivation. |
