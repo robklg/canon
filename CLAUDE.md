@@ -42,7 +42,7 @@ cargo fmt            # Format code
 | Id | Requirement |
 |---|---|
 | CANON-1 | When a command that takes a scope is given no path, Canon shall use the working directory as the scope if it is under a root, and all roots otherwise. Where `--global` is given, the scope is all roots. |
-| CANON-2 | If a path given as a scope is under no root, then Canon shall refuse the command. |
+| CANON-2 | If a path given as an argument for the scope is under no root, then Canon shall refuse the command. |
 | CANON-3 | If a path given as a scope lies below a root and has no known sources, then Canon shall refuse the command where none of the given paths has sources, and shall proceed with the other paths where at least one has. This does not apply to `scan`, which reads the disk, or to `trail`, which reads the history of a place. |
 | CANON-4 | If the scope that a command runs on differs from the scope that the user gave, then Canon shall state each path it left out, before it shows a plan or asks for confirmation. A path that was left out never becomes part of the scope of a decision. |
 | CANON-5 | Canon shall resolve a path, given as an argument or recorded in a manifest, to the form that the index stores. It tries the path as written first, and after that its Unicode normalization forms, NFC and then NFD, because two spellings can be two different directories. Canon shall not rewrite stored paths. |
