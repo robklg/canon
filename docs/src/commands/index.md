@@ -38,7 +38,7 @@ canon facts --include all            # Show everything
 
 ```bash
 canon cluster generate --allow archived --dest /archive     # Include sources from archive roots
-canon cluster generate --allow duplicates --dest /archive   # Include content already archived elsewhere
+canon cluster generate --allow duplicates --dest /archive   # Allow sources with identical content in the selection
 canon import-facts --allow archived                         # Import facts for archive sources
 ```
 

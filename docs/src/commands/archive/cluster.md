@@ -26,6 +26,8 @@ canon cluster generate --where 'source.ext|lowercase=jpg' --dest /Volumes/Archiv
 
 Two files: the manifest (`.toml`), which you edit, and the lock file (`.lock`), which [`apply`](apply.md) uses as written. The manifest opens in `$VISUAL`, `$EDITOR` or `vi` unless `--no-edit` is given. `-O` writes it at the destination.
 
+`cluster generate` does not overwrite an existing manifest: it stops and refers to [`cluster refresh`](#cluster-refresh). `-f` or `--force` overwrites the manifest, and the pattern and the notes in it are lost.
+
 **Typical workflow:**
 
 ```bash

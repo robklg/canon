@@ -73,6 +73,8 @@ Decision trail: /path/to/photos — /path/to/photos suspended · canon roots uns
 | `exclude set-object`, [`facts delete --on object`](../maintain/facts-delete.md) | Reach every copy of the content, and state how many are on suspended roots |
 | [`prune`](../maintain/prune.md) | Skips suspended roots |
 
+`exclude` and `cluster generate` take several paths. Given a suspended place beside other paths, they leave the suspended place out, say so, and run on the other paths. `cluster refresh` is rejected when any path of the manifest's scope is on a suspended root.
+
 ## Removing Roots
 
 Removing a root removes its sources, facts, and notes from the database, and deletes no files on disk. Adding the path again makes a new root: its story starts empty, and its sources need enriching again. The earlier root's decisions stay in the trail, shown by `canon trail --global --all` or a date view, but not by naming the path. See [what survives removal](../../concepts/retirement.md#what-survives-what).

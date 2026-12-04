@@ -41,7 +41,7 @@ These commands write a decision record:
 
 ### The time zone a decision uses
 
-A decision records the time zone its command used for times: your time zone when it ran, or, for `cluster generate`, `cluster refresh` and `apply`, the zone the manifest records ([the manifest's time zone](../commands/archive/cluster.md#the-manifests-time-zone)). [`trail show`](../commands/query/trail.md#inspecting-a-decision-trail-show) shows it as `time zone:`, and a receipt has it as `zone` in `[meta]`.
+A decision records the time zone its command used for times: your time zone when it ran, or, for `cluster generate`, `cluster refresh` and `apply`, the time zone of the manifest's lock file ([the manifest's time zone](../commands/archive/cluster.md#the-manifests-time-zone)). [`trail show`](../commands/query/trail.md#inspecting-a-decision-trail-show) shows it as `time zone:`, and a receipt has it as `zone` in `[meta]`.
 
 ## Transitions
 
