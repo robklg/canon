@@ -83,7 +83,7 @@ cargo fmt            # Format code
 | CANON-25 | The value of a key for a source shall be the content fact stored on the content where one exists, and the one stored on the source otherwise. Filters, patterns, reports and the worklist use this one value. |
 | CANON-26 | A value that Canon shows shall mean the same when the user enters it again. If Canon cannot interpret an entered value as the type of its key, then Canon shall refuse the command and state that value, before anything runs. |
 | CANON-27 | Canon shall interpret every time in the time zone of the user, and shall compare times by the span they cover in that zone. A recorded offset is stored and is not used for the interpretation. |
-| CANON-28 | A manifest shall record the time zone it was made in. `apply` and `cluster status` use that zone, so that the placement of files does not depend on where a command runs. |
+| CANON-28 | A manifest shall record the time zone it was made in, and its lock shall hold that zone. `apply` and `cluster status` use the zone of the lock, so that the placement of files does not depend on where a command runs. |
 | CANON-29 | The type of a key is derived from all facts of the key. It is set by the first import and changed only by a conversion. |
 
 ## Quality requirements (ISO/IEC 25010:2023)
