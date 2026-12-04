@@ -11,11 +11,11 @@ requirement.
 
 Exclude sets and restores exclusions (register: Exclusion). An exclusion dismisses content from
 consideration and destroys nothing. Exclude works at two levels: it excludes one source at its
-path, or an object, which is the content in every source that holds it. It records each change
-as a decision, with a receipt where CANON-9 to CANON-11 require one. The user relies on it
-twice. Excluded content counts as resolved, so a wrong exclusion can lead the user to discard
-storage that holds content that was never archived. And `exclude duplicates` decides which copy
-of a content stays in consideration.
+path, or an object. The object is the content in every source that holds it. Exclude records
+each change as a decision, with a receipt where CANON-9 to CANON-11 require one. The user relies
+on exclude twice. Excluded content counts as resolved, so a wrong exclusion can lead the user to
+discard storage that holds content that was never archived. And `exclude duplicates` decides
+which copy of a content stays in consideration.
 
 Exclude realizes the user tasks T2 and R3 of the user story map (`product/MAP.md`), and serves
 the flow requirement X3.
@@ -32,7 +32,7 @@ Terms used on this page:
   given by the path of a file or by `--hash`.
 - **Plan**: what a command will change, as Canon shows it before it acts.
 - **Preferred path**: the path given with `--prefer` to `exclude duplicates`.
-- **Kept copy**: a present source at or under the preferred path that is not excluded.
+- **Kept copy**: a present source that is at or under the preferred path and is not excluded.
 
 ## Context of use (ISO 9241-11)
 
@@ -54,7 +54,8 @@ Terms used on this page:
 
 - The user wants content out of consideration without destroying it, and wants to undo the
   dismissal later. Excluded content counts as resolved in the readiness review of a root (L1).
-  An exclusion of a source that the user did not intend can end in the loss of a file.
+  Where the user did not intend the exclusion of a source, that exclusion can end in the loss
+  of a file.
 - The user who returns to a location wants the decision, its reason and the sources it
   changed (O3).
 
@@ -83,8 +84,8 @@ have a content hash.
 **Main success scenario**:
 
 1. The user runs `canon exclude set [<path>…] --where <filter>`, with or without `--reason`.
-2. Canon resolves the scope, checks each path (under a root, the root not suspended, known
-   sources) and type checks the filter.
+2. Canon resolves the scope, checks each path and type checks the filter. The checks of a path
+   are: under a root, the root not suspended, known sources.
 3. Canon selects the sources.
 4. Canon shows the plan: the scope, the number of sources, the number per root, and the lines
    that the filter requires (EXPR-23, EXPR-24). It asks for confirmation.
@@ -105,7 +106,7 @@ have a content hash.
   and `exclude clear-object <hash>` restores one object.
 - 2a. A given path, or the source given by `--id`, is on a suspended root: Canon says which
   root is suspended and how to unsuspend it. Where other given paths remain, Canon leaves that
-  path out of the scope, states it (CANON-4), and proceeds with the others (register:
+  path out of the scope, states that path (CANON-4), and proceeds with the others (register:
   Suspension). Otherwise it refuses the command.
 - 2b. Canon cannot interpret the filter: Canon refuses the command (CANON-26).
 - 3a. The selection is empty: Canon says so and records no decision (CANON-7).
@@ -190,7 +191,7 @@ Every requirement in these tables has priority Must have.
 | EXCLUDE-3 | Where `exclude set`, `exclude duplicates` or `exclude set-object` selects by a scope or a filter, it shall select sources on source roots only. A scope shall not offer a source on an archive root for exclusion. | T2. A scope never offers the archive itself for dismissal. Prevents content from being selected for dismissal through its copy in the archive. |
 | EXCLUDE-4 | When the user gives `exclude set` the path of one file or `--id`, exclude shall exclude that one source. The source can be on a source root or on an archive root. | T2-1a. The acceptance of a source on an archive root is deliberate: EXCLUDE-3 limits only a selection by a scope or a filter. |
 | EXCLUDE-5 | Exclude shall decide from the index, and not from the disk, whether a given path is one source or a directory. It shall give the same result whether the storage of the sources is attached or not. | AD-4: an exclusion is decided from the index, also while the storage of the source is detached. A check on the disk takes every path that it cannot see as a directory. Prevents the path of one file from being taken as a directory once its storage is detached. |
-| EXCLUDE-6 | `exclude clear` shall select, among the sources at or under the scope that match the filter, those that have a source-level exclusion, on source roots and on archive roots, and shall restore them. It shall change no object-level exclusion: a source whose object is excluded stays excluded. | Register: Exclusion ("it can be restored"); the user documentation: two levels, and the object level has a command of its own (EXCLUDE-7). What `exclude set` can reach, `exclude clear` must be able to undo. Prevents an exclusion that cannot be restored, and a restoration in one scope that returns content that the user dismissed everywhere. |
+| EXCLUDE-6 | `exclude clear` shall select the sources that are at or under the scope, match the filter and have a source-level exclusion, on source roots and on archive roots, and shall restore them. It shall change no object-level exclusion: a source whose object is excluded stays excluded. | Register: Exclusion ("it can be restored"); the user documentation: two levels, and the object level has a command of its own (EXCLUDE-7). What `exclude set` can reach, `exclude clear` must be able to undo. Prevents an exclusion that cannot be restored, and a restoration in one scope that returns content that the user dismissed everywhere. |
 | EXCLUDE-7 | `exclude clear-object <hash>` shall restore the object-level exclusion of that object and shall change no source-level exclusion. `exclude list-objects` shall list every excluded object with its full content hash. | The user documentation: `clear-object` takes the full hash as `list-objects` prints it; CANON-26; register: Exclusion ("it can be restored"). Prevents an object-level exclusion that the user cannot find or cannot undo. |
 
 ### Empty content and duplicates
@@ -207,20 +208,20 @@ Every requirement in these tables has priority Must have.
 |---|---|---|
 | EXCLUDE-11 | When the plan of `exclude set`, `exclude clear` or `exclude duplicates` holds more than one source, exclude shall ask for confirmation (CANON-18), unless `--yes` is given. When the plan holds one source, it shall act without a question. With `--dry-run` it shall show the plan, change nothing and record nothing. | T2; CANON-18; the user documentation. Prevents the exclusion of many sources by a filter whose result the user did not see. One source that the user gave needs no question. |
 | EXCLUDE-12 | `exclude set-object` shall show what it would exclude and shall change nothing, unless `--yes` is given. This holds for a file, for `--hash` and for a selection. | The user documentation: `set-object` defaults to a dry run. An object-level exclusion reaches copies outside the scope that the user gave, so the act needs an explicit flag. |
-| EXCLUDE-13 | `exclude set-object` shall state the number of objects and the number of present sources that hold them, on every root. Where sources on suspended roots are among them, it shall state `of which N on suspended roots` directly under that number. It shall state both in the plan and when it executes. | Register: Suspension (the act applies to copies on suspended roots, and Canon counts them where leaving them out would mislead; a deleted file contains nothing); the user documentation ("Reach every copy of the content, and state how many are on suspended roots"). The count on suspended roots is a share of the number of sources and reads as one only directly under it. Prevents a plan that shows the sources of the scope while the act reaches every copy. The user who gives `--yes` sees no plan. |
+| EXCLUDE-13 | `exclude set-object` shall state the number of objects and the number of present sources that hold them, on every root. Where sources on suspended roots are among these present sources, it shall state `of which N on suspended roots` directly under the number of present sources. It shall make each of these statements both in the plan and when it executes. | Register: Suspension (the act applies to copies on suspended roots, and Canon counts them where leaving them out would mislead; a deleted file contains nothing); the user documentation ("Reach every copy of the content, and state how many are on suspended roots"). The count on suspended roots is a share of the number of sources and reads as one only directly under it. Prevents a plan that shows the sources of the scope while the act reaches every copy. The user who gives `--yes` sees no plan. |
 
 ### Suspended roots
 
 | Id | Requirement | Derived from |
 |---|---|---|
 | EXCLUDE-14 | Exclude shall make the check for a suspended root (register: Suspension) for every place that a command is given: a path, the source given by `--id`, the file given to `set-object`, and the scope and the preferred path of `exclude duplicates`. It shall make the check before it shows a plan, also under `--dry-run`. | Register: Suspension; the user documentation: an act at a suspended place is rejected before any plan or confirmation, so `--yes` and `--dry-run` state it too. Prevents a plan for a root on which the act is refused, and a source from being reached by its id on a root that the user suspended. |
-| EXCLUDE-15 | If a root that holds a source of the plan is suspended when exclude executes, then exclude shall refuse inside the transaction, change nothing and record no decision. This holds for a plan that `exclude set`, `exclude clear` or `exclude duplicates` selected by a scope or a filter. `exclude duplicates` shall refuse in the same way where the root of the preferred path is suspended when it executes. This does not apply to a single target (EXCLUDE-D2), nor to `set-object` and `clear-object`, which reach suspended roots (EXCLUDE-2). | Register: Suspension (a copy on a suspended root "never justifies a dismissal"); CANON-Q3; AD-2 and EXCLUDE-Q1: the refusal is inside the transaction, and the rollback removes the decision with the changes. Prevents an act on a root that another process suspended between the plan and the execution, and a dismissal justified by a copy on such a root. |
+| EXCLUDE-15 | If a root that holds a source of the plan is suspended when exclude executes, then exclude shall refuse inside the transaction, change nothing and record no decision. This holds for a plan that `exclude set`, `exclude clear` or `exclude duplicates` selected by a scope or a filter. `exclude duplicates` shall refuse in the same way where the root of the preferred path is suspended when it executes. This requirement does not apply to a single target (EXCLUDE-D2), nor to `set-object` and `clear-object`, which reach suspended roots (EXCLUDE-2). | Register: Suspension (a copy on a suspended root "never justifies a dismissal"); CANON-Q3; AD-2 and EXCLUDE-Q1: the refusal is inside the transaction, and the rollback removes the decision with the changes. Prevents an act on a root that another process suspended between the plan and the execution, and a dismissal justified by a copy on such a root. |
 
 ### The record
 
 | Id | Requirement | Derived from |
 |---|---|---|
-| EXCLUDE-16 | When exclude excludes or restores an object, it shall set the decision reference of every source of the object, present or deleted, on every root. The receipt shall list exactly those sources, each with the decision that it referenced before, and shall mark the deleted ones. Exclude shall read the earlier references in the transaction that changes them. | The stamp set equals the receipt set: a receipt lists every source whose decision reference its decision set. CANON-9, CANON-13; AD-1. Prevents a decision reference that no receipt lists, which a rebuild of the index would lose, and a deleted file that returns without the record of its exclusion. |
+| EXCLUDE-16 | When exclude excludes or restores an object, it shall set the decision reference of every source of the object, present or deleted, on every root. The receipt shall list exactly those sources, each with the decision that the source referenced before, and shall mark the deleted ones. Exclude shall read the earlier references in the transaction that changes them. | The stamp set equals the receipt set: a receipt lists every source whose decision reference its decision set. CANON-9, CANON-13; AD-1. Prevents a decision reference that no receipt lists, which a rebuild of the index would lose, and a deleted file that returns without the record of its exclusion. |
 | EXCLUDE-17 | Where exclude writes no receipt because no archive root exists or every archive root is suspended, the first line of the summary shall state that reason. The summary shall state no remedy. | CANON-14, CANON-17. The list of the trail shows the first line only. Nothing is blocked, and a later unsuspension does not write the receipt, so a remedy would mislead. |
 
 ## Quality requirements (ISO/IEC 25010:2023)
@@ -228,7 +229,7 @@ Every requirement in these tables has priority Must have.
 | Id | Characteristic – sub-characteristic | Requirement | Fit criterion | Refined by |
 |---|---|---|---|---|
 | EXCLUDE-Q1 | Atomicity (ACID). ISO/IEC 25010 has no sub-characteristic for it; the nearest is Reliability – Recoverability. | A run of exclude shall make every change of its plan and record its decision, or change nothing and record nothing. | After a failure or a kill at any point, either no exclusion changed and no decision of the run exists, or every item of the plan changed and the decision has a terminal status. No decision of exclude has the status `started`. | EXCLUDE-15, EXCLUDE-D1 |
-| EXCLUDE-Q2 | Isolation (CANON-Q3) | The receipt of a run of exclude shall list as excluded or restored exactly the sources whose decision reference the run changed. It shall give for each the reference that the source held when the run changed it. Both hold while other Canon processes change the index. A run on one source given by its path or by `--id` is excepted (known limitations). Exclude shall hold no write lock while it waits for the user. | A second process can write to the index while exclude waits at a confirmation. The receipt lists exactly the sources whose decision reference the run set, each with the reference that it held just before, also where another process changed, excluded or removed a source of the plan or of the object during the run. | EXCLUDE-16, EXCLUDE-D2 |
+| EXCLUDE-Q2 | Isolation (CANON-Q3) | The receipt of a run of exclude shall list as excluded or restored exactly the sources whose decision reference the run changed. It shall give for each the reference that the source held when the run changed that reference. Both hold while other Canon processes change the index. A run on one source given by its path or by `--id` is excepted (known limitations). Exclude shall hold no write lock while it waits for the user. | A second process can write to the index while exclude waits at a confirmation. The receipt lists exactly the sources whose decision reference the run set, each with the reference that it held just before, also where another process changed, excluded or removed a source of the plan or of the object during the run. | EXCLUDE-16, EXCLUDE-D2 |
 | EXCLUDE-Q3 | Functional suitability – Functional correctness | Invariant: every exclusion that exclude sets can be restored. | On roots that are not suspended, `exclude clear` with a scope that contains a source restores its source-level exclusion, and `exclude clear-object` with a hash that `list-objects` prints restores that object. | EXCLUDE-6, EXCLUDE-7 |
 
 ## Constraints
