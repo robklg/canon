@@ -18,6 +18,10 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 | DD32 | Whether a run that a check refuses inside its transaction, before it changes anything, records a decision with the status `refused` (CANON-12, CORE-25) or no decision, because the rollback removes it (AD-2, EXCLUDE-15, EXCLUDE-Q1) | T2, R3, O3 |
 | DD33 | What Canon states when it cannot write the receipt of an `apply` after the transfers, a case that CANON-11 does not list (a warning or an error, and which exit status), and whether a later command can write that receipt | R1, O3, K2 |
 | DD34 | Whether a `cluster refresh` that selects no source, and so removes the lock and writes the manifest again (ARCHIVE-20), records a decision as an effectful command (CANON-7, first sentence) or records none because its plan holds no item (CANON-7, last sentence) | R1, O3 |
+| DD63 | Whether a command that refuses because no given path has known sources (CANON-3) ends with a negative result, without `Error:` and with a non-zero status (CANON-19, like "nothing records a place"), or with an error | D1, T2, R1 |
+| DD64 | What a command does when the user gives paths together with `--global` (CANON-1): use the paths, use all roots, or refuse; and whether it states that it ignored one of the two | D1, T2 |
+| DD65 | Whether CANON-26 reaches a value inside a screen layout: a date in a column layout and a rounded size (`ls -l`), and a shortened content hash (`ls --duplicates`, the plan of `exclude set-object`), so that the value must be accepted when entered again or be shown in full | D1, T2, R3 |
+| DD66 | Whether a view over all roots, or over the working directory of a root that is not suspended, counts the sources that it leaves out on suspended roots ("including N on suspended roots", register: Suspension), or leaves them out without a count because the suspension is the user's own act of attention | D1, L4 |
 
 ## `scan`
 
@@ -63,7 +67,7 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 
 | # | Decision | Rows of the map |
 |---|---|---|
-| DD25 | Whether `exclude clear-object` and `exclude set-object --hash` accept a content hash in the form that a receipt records (`sha256:<hash>`) and in the shortened form that the plan of `set-object` shows, or only the full bare form that `list-objects` prints, and whether a receipt and a shortened display are places where Canon shows a value (CANON-26) | T2, O3 |
+| DD25 | Whether `exclude clear-object` and `exclude set-object --hash` accept a content hash in the form that a receipt records (`sha256:<hash>`) and in the shortened form that the plan of `set-object` shows, or only the full bare form that `list-objects` prints, and whether a receipt is a place where Canon shows a value (CANON-26) | T2, O3 |
 | DD26 | Whether `exclude set-object` and `exclude duplicates` state in their summary the number of sources that they left unchanged, by reason (no content hash, object already excluded, no kept copy, at or under the preferred path), so that a run with `--yes`, which shows no plan, states them too | T2, R3, X3 |
 | DD27 | Which scope the decision of an object-level exclusion or restoration records: the place that the user gave (a file, a scope, or global scope for `--hash`), or each place that holds a source of the object, so that the trail of every such place finds the decision | T2, O3 |
 | DD28 | What `exclude set`, `exclude duplicates` and `exclude set-object` do with a directory on an archive root given as the scope: refuse it, state it as left out (CANON-4), or select nothing | T2, K5 |
@@ -94,3 +98,17 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 | DD51 | In which class of ARCHIVE-41 `cluster status` counts an entry that fits two: an entry that has a file at its destination, is not registered and has no origin (the class of a file at the destination, or the class of a missing origin), and an entry without a destination whose origin is missing (the class without a destination, or the class of a missing origin) | R6, R2 |
 | DD52 | Whether `cluster status` keeps the accepted risk that it states a refresh as the next step for entries whose path relative to the scope is missing, without taking into account whether the pattern also uses a fact that some sources have no value for, or ARCHIVE-43 holds without that exception, so that `cluster status` states no refresh after which `apply` still refuses | R6, A5 |
 | DD53 | Whether `cluster status` exits with a non-zero status (CANON-19) when it states no next step because a cause stops it, or when an entry needs attention | R6, L1 |
+
+## `ls`
+
+| # | Decision | Rows of the map |
+|---|---|---|
+| DD54 | What `ls` does with a scope of several paths of which some are at or under an archive root and some under a source root: whether it takes in the sources on archive roots under the archive paths only (LS-4 per path), or only where every path is at or under an archive root | D1, K5 |
+| DD55 | Whether `ls` states how many excluded sources the default left out (CANON-Q4), and whether that number counts the excluded sources at or under the scope or only those that the filter would also select | D1, T2 |
+| DD56 | Which form the path of a line of the listing has: relative to the scope, to its root or to the working directory, or absolute; whether the form depends on whether the user gave the scope as a path; whether `-0` prints an absolute path (LS-10 allows both forms); and how two sources with the same relative path are told apart under several paths or under all roots | D1, A3, X1 |
+| DD57 | In which order `ls` lists the sources, and the duplicate groups and their sources, where the user gives no `--sort`, and in which order it lists the sources that are equal under the key | D1, A3 |
+| DD58 | Which mark the long format shows where more than one applies (a source-level and an object-level exclusion; an exclusion of a source on an archive root), and whether it shows the marks where LS-4 takes in the sources on archive roots without `--include` | D1, K5, T2 |
+| DD59 | On which stream `ls --duplicates` prints the groups, its summary and the numbers of LS-13 and LS-14 (the same question as DD19 for `compare` and DD31 for `exclude`) | D1, A3 |
+| DD60 | Which exit status `ls` gives when the selection is empty, and how a script tells "nothing matches" from a refusal | D1, A3 |
+| DD61 | Whether `ls --duplicates` states a size for a duplicate group, and which: the size of one copy or of all copies of the group; and what it states where the index holds sources of one object with different sizes | D1, T2 |
+| DD62 | Whether `-l`, `-0`, `--sort` and `-r` together with `--duplicates` are refused, applied to the groups, or ignored | D1, A3, X1 |
