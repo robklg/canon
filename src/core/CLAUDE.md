@@ -63,7 +63,7 @@ Every requirement in these tables has priority Must have.
 
 | Id | Requirement | Derived from |
 |---|---|---|
-| CORE-1 | Canon shall treat a path as under another path only where the two are equal or the first continues the second after a path separator. No character of a path shall act as a wildcard in a comparison. | CANON-C5: two defects at path boundaries; T2, T4 |
+| CORE-1 | Canon shall treat a path as under another path only where the two are equal or the first continues the second after a path separator. No character of a path shall act as a wildcard in a comparison. | CANON-C5; T2, T4. Prevents a path from counting as under another path whose name only begins with the same characters, and prevents a character of a path from matching other characters. A scope would then hold sources from outside it. |
 | CORE-2 | Where a path, in one of the forms of CANON-5, lies under a root, Canon shall resolve it without access to the file system. This does not apply to `scan`, which reads the disk. | Context of use: detached storage |
 | CORE-3 | Canon shall apply CANON-5 to the part of a path that is the path of the root and to the part below the root separately, the root first. The two parts can be stored in different forms. A path has no known sources only where none of its forms has. | CANON-5 |
 | CORE-4 | Canon shall check each given path in this order: the path is under a root (CANON-2); the root is not suspended; the path has known sources (CANON-3). Canon shall report the first check that fails. | Suspension: never a false "empty" |
