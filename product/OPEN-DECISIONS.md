@@ -104,11 +104,22 @@ flow requirements of the user story map (`MAP.md`) that the decision concerns.
 | # | Decision | Rows of the map |
 |---|---|---|
 | DD54 | What `ls` does with a scope of several paths of which some are at or under an archive root and some under a source root: whether it takes in the sources on archive roots under the archive paths only (LS-4 per path), or only where every path is at or under an archive root | D1, K5 |
-| DD55 | Whether `ls` states how many excluded sources the default left out (CANON-Q4), and whether that number counts the excluded sources at or under the scope or only those that the filter would also select | D1, T2 |
+| DD55 | Whether `ls` and `worklist` state how many excluded sources the default left out (CANON-Q4), whether `worklist` states how many excluded sources `--include excluded` took in, and whether such a number counts the excluded sources at or under the scope or only those that the filter would also select | D1, G3, T2 |
 | DD56 | Which form the path of a line of the listing has: relative to the scope, to its root or to the working directory, or absolute; whether the form depends on whether the user gave the scope as a path; whether `-0` prints an absolute path (LS-10 allows both forms); and how two sources with the same relative path are told apart under several paths or under all roots | D1, A3, X1 |
 | DD57 | In which order `ls` lists the sources, and the duplicate groups and their sources, where the user gives no `--sort`, and in which order it lists the sources that are equal under the key | D1, A3 |
 | DD58 | Which mark the long format shows where more than one applies (a source-level and an object-level exclusion; an exclusion of a source on an archive root), and whether it shows the marks where LS-4 takes in the sources on archive roots without `--include` | D1, K5, T2 |
 | DD59 | On which stream `ls --duplicates` prints the groups, its summary and the numbers of LS-13 and LS-14 (the same question as DD19 for `compare` and DD31 for `exclude`) | D1, A3 |
-| DD60 | Which exit status `ls` gives when the selection is empty, and how a script tells "nothing matches" from a refusal | D1, A3 |
+| DD60 | Which exit status `ls` and `worklist` give when the selection is empty, and how a script tells "nothing matches" from a refusal | D1, A3, G3 |
 | DD61 | Whether `ls --duplicates` states a size for a duplicate group, and which: the size of one copy or of all copies of the group; and what it states where the index holds sources of one object with different sizes | D1, T2 |
 | DD62 | Whether `-l`, `-0`, `--sort` and `-r` together with `--duplicates` are refused, applied to the groups, or ignored | D1, A3, X1 |
+
+## `worklist`
+
+| # | Decision | Rows of the map |
+|---|---|---|
+| DD67 | Whether `worklist` takes the sources on archive roots into the selection also where a path given as an argument is at or under an archive root, as `ls` does (LS-4), or only where the working directory is the scope (WORKLIST-4). Until a decision, WORKLIST-3 holds for a given path. If the answer is yes, DD54 concerns `worklist` too | G3, K5 |
+| DD68 | What `worklist --emit` does with a key that has no facts and with a key of mixed type: write `null` for every source and each value in the form of its type, or refuse the key, as EXPR-2 and EXPR-10 do for a text that compares, reports, modifies or places the value (near DD21). Until a decision, WORKLIST-10, WORKLIST-12 and WORKLIST-13 hold | G3, K4 |
+| DD69 | What `worklist --emit` does with a text that holds an accessor or a modifier, such as `DateTimeOriginal\|year` or `source.path[0]`: refuse it, emit the value of the key expression as a report key does (EXPR-1), or take the whole text as the name of a key (WORKLIST-9) | G3 |
+| DD70 | What `worklist --unique-content` does with the empty sources of the selection that have a content hash: print an entry for each of them, or print no entry for them and state their number, as `ls --duplicates` does (LS-13). Until a decision, both forms meet WORKLIST-14, WORKLIST-15 and WORKLIST-Q1 | G3 |
+| DD71 | Which of the sources of one object gets the entry under `worklist --unique-content` (WORKLIST-14), and in which order `worklist` prints the entries. The choice matters where the storage of one copy is detached and another copy can be read, and where one copy is on an archive root, because `import-facts` stores no fact for a source on an archive root without `--allow archived` | G3, K5 |
+| DD72 | Whether the form of the value of a field of the entry, such as `mtime` in seconds since the epoch (WORKLIST-6), is part of the public interface of WORKLIST-Q3, and whether a new field of the entry is a breaking change. Until a decision, WORKLIST-Q3 holds the names and the presence of the fields | G3 |
