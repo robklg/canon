@@ -1,370 +1,229 @@
-# sweep/ — the finder seat
+# sweep
 
-The universe-wide reduction-opportunities leaderboard: the one command whose output is *places*,
-survey's unanchored counterpart — the sweep finds, survey judges, the user decides, the exclusion
-ceremony records. Read-only, fresh per run: no ceremony, no decision row, no receipt. If load cost
-grows, the answer is a persisted relation index with basis fingerprints, never quiet caching.
+Component specification: requirements (ISO/IEC/IEEE 29148, EARS) and an arc42 black box
+description.
 
-`domain/structural.rs` and its five stage files — `universe.rs` → `weights.rs` → `discovery.rs` →
-`localization.rs` → `assembly.rs` — are the structural computation; `domain/lens.rs` is the
-reduction lens over it; `ops.rs` owns the fetch and the inclusion policy and calls both; `cli.rs`
-parses, calls and formats. Sealed behind a one-item barrel (`sweep.rs`): `pub use cli::run;` —
-every other boundary (`domain`, `domain::structural`, `domain::lens`, `ops`) is `pub(super)` at
-most. The sweep never calls `survey::domain::object_index`; it groups objects itself, in
-`universe.rs`, over rows `ops.rs` has already filtered.
+This page states the required behaviour of sweep. The code states the actual behaviour. A
+difference between the two is a defect in the code, unless the product owner changes the
+requirement.
 
-## The engine and the lens
+## Purpose and responsibility
 
-- **The lens separation law**: `compute_structural` produces lens-free findings (relations,
-  containment, gain/residual, `nature`); `reduction_lens` is a separate pure derivation (ordering,
-  counterpart standing, hub and sibling-parent grouping, the reciprocal collapse, the suspended-root
-  partition). Never rank inside the engine, never classify in the interface — that is what leaves a
-  future lens a second function over the same `StructuralSweep` rather than a rewrite. Code
-  vocabulary: "structural computation" and "lens derivation". The half a spelling check can
-  settle is the **direction of the edge**, and that is what carries the law: the engine's files
-  name no identifier containing `lens`, pinned by `the_structural_engine_never_names_the_lens`.
-  Ranking computed in the wrong place still ranks correctly, so no behavioural test would see
-  the edge reverse.
-- **The engine's two suspension-aware lines are not an exception and must not become one**: the
-  live-preferred counterpart choice decides which place a finding *cites as evidence*, and
-  `Coverage.suspended_locations` *counts* locations — neither orders anything, which is the property
-  the law is about, and no more should be claimed for them. The count is inert; the citation is
-  destructive, because the losing scope survives only as a `ContextRelation` — carrying `location`,
-  `size_pct` and its own `location_suspended` bit — so a later lens cannot recompute the discarded
-  witness's pair statement or its `class`.
-- **The disjointness invariant** is the correctness heart: emission at the maximal subject
-  (emit-and-stop at the lifting tolerance), never ancestor-descendant pairs — "A/photos is 100%
-  inside A" must stay structurally unreachable. LCA subtraction makes matched weight
-  **non-monotonic** down the tree, so descent trimming must use the pre-subtraction upper bound
-  (`MatchedWeights.upper`), never the true matched weight.
-- **Floors trim output, never existence** (the two-walk merge): the floors gate discovery, so
-  below-floor fragments lift into an aggregated parent candidate, and a second floor-released walk
-  over the same universe finds what they kept off the board — counted always
-  (`SweepStats.below_floor_subjects`), assembled and tagged only on request
-  (`SweepParams.assemble_below_floors`), disjoint-filtered against floored subjects so the default
-  view never changes. A below-floor finding never displaces an above-floor one.
-- **Inclusion policy lives in ops**, in `compute_sweep`, which owns the fetch: present,
-  non-excluded, carrying content (`is_contentless()` — the contentless law; empties counted as
-  context in `empty_files_ignored`, never filtered silently). Excluded content is resolution, not
-  overlap: it leaves the comparison and returns only as per-subject context counts (substantial =
-  ≥ `emit_floor_files`). Suspended roots stay in — **never removed from computation**.
-- **`SweepParams` are named calibratable constants** (lifting tolerance, candidate/concentration
-  thresholds, ubiquity cap, emit floors); recalibration changes constants, never code paths.
-  **`LensParams` are the lens's own**, kept apart from them so the lens separation law reads in the
-  types: `root_entry_bucket` (default 1 — fewer than ten unresolved sources remain),
-  `nearness_render_bucket` (2), `sibling_run_min` (2), `sibling_parent_coverage` (0.60).
-- **The interface classifies nothing**: every ranking and grouping decision arrives in the typed
-  result, and the member display cap (`ENTRY_MEMBER_CAP`, shared by both multi-place entry kinds) is
-  its only trimming — display furniture over a fully-carried `Vec`, omissions counted, `--all`
-  revealing them. Counterpart wording: the status line names the counterpart and its *standing*
-  ("counterpart: archived, …"), uniform across subset and mirror; declarative always ("inside X",
-  never "keep X"); never imply a preferred side — "keeper" is retired vocabulary, because a
-  containment fact is not a worth verdict.
-- **Finding paths render full, never capped** — a deliberate divergence from the capped-column
-  convention: on this surface, location is the reader's primary context.
+Sweep ranks the reduction opportunities of the whole universe (register: Sweep, Reduction
+opportunity). It compares the content of every directory with the content of every other
+directory, on all roots, and finds the places of which a large part of the content has a copy
+elsewhere. It prints these places as a ranked list of entries. An entry states what a dismissal
+of the place resolves, where the copies are, in which standing the place that holds the copies
+is, and what exists nowhere else. Sweep is a query command: it reads the index and changes
+nothing (SWEEP-C1). The user relies on sweep to choose the place to work on next. The user then
+judges the entry with `survey`, decides, and records the decision with an effectful command.
+Sweep finds and ranks. It recommends no action.
 
-## Headline and entries
+Sweep realizes the user task T1 of the user story map (`product/MAP.md`). It realizes the user
+task O4 together with `roots` and `coverage`. T1 is the first user task of the journey J3.
 
-- **Headline direction is taught, not assumed**: a single finding's headline is its *subject*; a
-  hub's is the shared *counterpart*, on its own "shared counterpart — N places hold copies inside
-  it" line. A subject on an archive root renders `(in the archive)` from
-  `StructuralFinding.subject_is_archive` (derived in domain — the interface never infers
-  archive-ness from a path) **and ranks below an equivalent source subject**: this is a *reduction*
-  board, and a place already in the archive holds no unresolved content, so it cannot compete on
-  mass alone. Demoted, never removed. The term sits directly after tier in `rank_key`, ahead of
-  gain, and reads the **subject** side only, so a hub of source places under an archive counterpart
-  still competes as source (`an_archive_subject_ranks_below_an_equivalent_source_subject`).
-- **One slot, one claimant.** A slot is claimed by exactly one axis, in a fixed precedence, and a
-  place an earlier axis claimed is unavailable to a later one: **0 set-aside** (subject on a
-  suspended root) → **1 sink** (evidence on one) → **2 root** (places on a near-retirable source
-  root) → **3 sibling-parent** (siblings under one parent) → **4 hub** (places sharing one
-  counterpart) → **5 single**. Set-aside before sink is what makes "a place suspended on both sides
-  is counted once" structural rather than remembered; the root claims ahead of the hub because
-  finishing a root resolves more than any one place on it, and a hub that falls below two members
-  degrades to singles by its own existing rule
-  (`a_root_entry_claims_places_away_from_a_hub_which_degrades`). The list is open at the end.
-- **Decision-grouping precedes evidence-grouping**: a **hub groups by evidence** (many places, one
-  counterpart), a **sibling run groups by decision** (many places, one act that covers them), and
-  this is a decision board, so the decision unit wins. Owner: the axis order in `reduction_lens`
-  (`domain/lens.rs`), pinned by `a_sibling_run_claims_ahead_of_a_hub`. Run-first splits a cross-root
-  hub, which is correct rather than a cost — places under two roots are two decisions — leaving the
-  hub as the residual grouping for places with no common decision unit.
-- **A multi-place entry's figure is an upper bound and is never named `gain`.** Three sites carry it
-  — the parent entry, the root entry, the suspended footer — for one reason: LCA subtraction removes
-  intra-root duplication from the copies' common ancestor **upward**
-  (`domain/structural/weights.rs`), so two places *below* that ancestor each legitimately count the
-  other's copies while at most one of them can ever be let go. Both numbers are true; only the
-  inequality is, which is why the surface says `gain_bytes_upper`/`gain_files_upper` and `up to`
-  (`a_parent_entry_states_a_bound_and_never_calls_it_gain`). `HubEntry.total_gain_bytes` is not a
-  precedent: a hub's members point *into* a counterpart that is never itself a member, so its
-  summands are separated **by role** and are co-dismissable.
-- **A multi-place entry speaks about its headline place once.** Notes and excluded context attach to
-  the parent's or root's own top, never per member: the note lookup matches a whole subtree, so
-  listing the members too would print each note twice, and a per-member excluded count would
-  partition the headline's own number twice over.
+Terms used on this page:
 
-### The parent entry
+- **Place**: a directory under a root, given by the root and the path below the root. The top
+  directory of a root is a place.
+- **Compared source**: a source that sweep compares. SWEEP-1 states which sources these are.
+- **Copy elsewhere**: for a place, a copy of a compared source at or under the place that lies
+  outside the place. SWEEP-5 states when a compared source has one.
+- **Finding**: what sweep states about one subject (register: Subject): how much of the subject
+  has a copy elsewhere, and where the copies are. A place qualifies as a subject where SWEEP-6
+  requires a finding for it. SWEEP-6 uses two thresholds for the part of the content of a place
+  that has a copy elsewhere: the upper and the lower threshold for a subject (SWEEP-D2).
+- **Counterpart** (register): on this page, the one place that a finding gives as holding
+  copies of the subject. A place qualifies as the counterpart where it holds copies of a share
+  of the subject that reaches the threshold for one place (SWEEP-D2).
+- **Relation**: what a finding states about its subject and its counterpart. The relation is
+  `mirrors` where the subject and the counterpart hold copies of each other, in both
+  directions. The relation is `inside` where the copies of the subject are in a larger
+  counterpart.
+- **Scattered finding**: a finding without a counterpart. No single place holds the copies.
+- **Gain**: the compared sources of a subject that have a copy elsewhere, as a number of files
+  and a size. The gain is what a dismissal of the subject resolves. SWEEP-9 states over which
+  places sweep computes the gain.
+- **Residual** (register): on this page, the compared sources of a subject that have no copy
+  elsewhere, as a number of files and a size (SWEEP-9).
+- **Standing of a counterpart**: `archived` where the counterpart is on an archive root,
+  `present` where the counterpart is on a source root. A counterpart on a suspended root has
+  the standing `suspended`. No entry shows such a counterpart (SWEEP-29).
+- **Emit floors**: the minimum amounts that a finding must reach to be ranked without `--all`
+  (SWEEP-D2). One of them is a number of files.
+- **Ranking**: the ordered list of entries that sweep prints.
+- **Entry**: one numbered position of the ranking. An entry is a finding of its own, a hub
+  (register: Hub), a parent entry or a root entry.
+- **Multi-place entry**: a hub, a parent entry or a root entry.
+- **Member**: a finding that a multi-place entry lists under its first line.
+- **Parent entry**: a multi-place entry whose members are findings with subjects directly under
+  one directory (SWEEP-16). That directory is on its first line.
+- **Root entry**: a multi-place entry whose members are findings with subjects on one source
+  root (SWEEP-18). That root is on its first line.
+- **Number of unresolved sources of a root**: the number of sources that the readiness review
+  of retirement (`canon roots retire --dry-run`) states as unresolved for the root.
+- **Handoff**: the command that sweep prints on the `→` line of an entry.
+- **Suspended-root line**: the line that sweep prints for a suspended root whose places it does
+  not rank (SWEEP-30).
 
-- **One situation, one slot.** Findings whose subjects are siblings under one parent take one slot
-  headlined by that parent, carrying them as members: ten month directories each mirroring their own
-  counterpart are one situation told ten ways. **The parent is an entry, never a finding** — nothing
-  is emitted for it and no containment is computed for it, so no ancestor-descendant pair of
-  findings comes into existence and the disjointness invariant is untouched by construction rather
-  than by care (`a_parent_entry_creates_no_finding_for_the_parent`). Entirely lens-side.
-- **No walk configuration produces a parent together with its children**, so do not re-litigate this
-  by calibration: a lower lifting tolerance makes the parent emit Clean and return before
-  descending, a lower candidate threshold hits an arm gated on `!emitted`, raised floors suppress
-  the children rather than carrying them, and the floor-released walk behaves identically. Every
-  path produces the parent *instead of* its children — it was never a candidate that lost, it failed
-  the tolerance and the descent continued past it.
-- **Coverage both states and gates.** `ParentEntry.coverage` is the fraction of the parent's own
-  sources lying under its grouped members; below `sibling_parent_coverage` no entry forms, because a
-  14% headline would claim a decision unit seven times the situation. **Below the gate nothing is
-  hidden** — the places compete individually exactly as before
-  (`a_parent_below_the_coverage_gate_does_not_group_and_its_places_compete_individually`) — and an
-  entry that cannot state its coverage does not form at all, the figure being the entry's own claim.
-- **The population is the comparison-participating slice** (`PlaceCensus`, projected in ops from the
-  same rows `compute_structural` is given): present, non-excluded, non-contentless — excluded
-  content is resolution rather than overlap and a contentless source resolves with its place, so
-  counting either would measure numerator and denominator over two populations. **A lens input,
-  never an engine output**: per-directory subtree sums returned from the structural computation would
-  put a ranking input inside a computation the lens separation law calls lens-free
-  (`the_coverage_denominator_counts_only_comparison_participating_rows`). Neither it nor
-  `RootNearness` issues a second query.
-- **Members state their own counterpart standing**, for the reason the root entry already
-  carries: a parent entry ranks on standing aggregated over its members, every ranking factor is
-  a stated fact on the entry, and it is what makes acting on a member safe. A hub's members leave
-  it off because they share one counterpart whose standing sits on the hub's own headline
-  (`each_member_states_its_own_counterpart_standing`). The entry speaks about its parent **once**:
-  notes and excluded context attach to the parent's own top, never per member, because the note
-  lookup matches a whole subtree and a per-member count would partition the parent's own number
-  twice over.
-- **The entry states the nearness term it ranks on**: its members share one root, `entry_key` reads
-  that root's `ranking_bucket`, and `parent_entry_lines` carries `nearness_line` above the bound. A
-  slot ordered by a factor it states nowhere would break the coextensiveness rule below.
-- **Grouping is at the immediate parent and never recurses**, and the depth is deliberately not a
-  constant: lifting trades slots for honesty and coverage collapses fast, so one level is where the
-  trade still pays and a configurable depth would invite a value the evidence says is always wrong
-  (`grouping_never_recurses_past_the_immediate_parent`). A finding that *is* its root's top has no
-  parent; a root's own top **is** an eligible parent, and no `(whole root)` marker is manufactured
-  for such a headline — that marker is derived from the directory tree, never read off an empty prefix.
-- **A parent entry on an archive root hands off through a member's source counterpart**, because a
-  survey scope must hold source content (`SurveyExit::FrameRefused` refuses the rest) and a line
-  that fails is worse than none. Sibling findings on an archive root can clear the gate; the line
-  surveys the first member's counterpart that stands on a source root against that member, and an
-  entry with no such member prints no line. The axis still grows no archive test of its own:
-  `handoff` reads the existing flags, so archive-ness stays spoken once.
-- **No coined noun on the surface**: "N places under here", a percentage, the members.
-  `ParentEntry` names tree structure, not a concept, and the surface must not mint a domain word
-  sideways (`a_parent_entry_states_its_coverage` pins the absence).
+## Context of use (ISO 9241-11)
 
-### Reciprocity
+- The user does not know where to work next. The universe holds many roots: backups, copies of
+  backups, exports of devices, and the archive.
+- The user works through the journey J3: sweep, survey, compare, then archive or exclude, then
+  delete, then sweep again. The user runs sweep after each of these rounds.
+- One library was backed up many times. Many places hold copies inside one place.
+- A directory holds one subdirectory per month or per event. Each subdirectory has a
+  counterpart of its own.
+- Two directories hold the same content. Either one can be the place to dismiss.
+- A source root is nearly resolved. A few unresolved sources remain on it.
+- Some roots are suspended. The storage of other roots is detached. Sweep works from the index.
+- The roots were scanned at different times, some long ago.
+- The universe holds many empty files, and content that the user excluded.
+- No archive root exists yet.
+- The user copies a command that sweep printed into the shell and runs it.
 
-- **Two places that mirror each other are one overlap told twice — and *mirror* is load-bearing, not
-  decoration.** `collapse_reciprocal_places` (`domain/lens.rs`) matches `RelationClass::Mirror` on
-  both sides. Topology alone does not carry the claim: two reciprocal **subsets** contain each
-  other's counterpart in exactly the same shape while each holds a majority of content the other
-  never mentions, so folding them would delete a real opportunity. The engine's own dedup matches on
-  the cited counterpart being the *same place* and so misses the pair at different depths — each
-  mirroring a **child** of the other — which then takes two slots for one overlap
-  (`a_reciprocal_pair_at_different_depths_collapses_to_one_entry`). The survivor is the entry whose
-  subject sorts first, deterministically rather than by weight, and it **states the reciprocity
-  rather than deleting a fact** (`RankedSweep.reciprocal_places` → the surface's `also mirrored by
-  …` line). Reciprocity is the whole criterion and is never weakened to one direction: `a` inside
-  `b` beside `b` inside `c` share `b` in opposite roles and are two genuine situations. **A survivor
-  states one mirror**, and a second is unreachable rather than handled — one place mirroring two
-  others forces those two to be ancestor-related on one root, which the disjointness invariant
-  forbids; `debug_assert`ed at the insert. **Entries headlined by a counterpart do not take part**:
-  a hub has no subject side of its own, and a root or parent entry is headlined by a place that is
-  no relation's counterpart. Whether a place that is a subject in one entry and a *counterpart
-  headline* in another should also collapse has no decided survivor semantics and is left open
-  rather than guessed.
+## Functional requirements
 
-### Root nearness
+Every requirement in these tables has priority Must have.
 
-- **A root close to done outranks a root barely started.** `RootNearness` (`domain/lens.rs`) holds
-  the retirement readiness review's own remainder measure per root, projected via
-  `core::domain::resolution::unresolved_remainder` — never re-derived, and never a place-grain count
-  of its own, since the review measures present *source rows* and where the units differ the review
-  wins. Ops projects it from one extra `batch_check_archived` over object ids already in hand: **no
-  second full pass and no per-root query**, the naive shape (`fetch_root_story` or `build_account`
-  once per root) issuing two queries per root. It reads `all_sources`, never `kept`, so it stays the
-  identical *input* the readiness review is passed and the two cannot diverge if `classify_present`
-  ever changes.
-- **Source roots only.** An archive root is never retired, so nearness says nothing about one: it
-  carries no projection, buckets at the far end of the scale, ties on the term and falls through to
-  gain. Spoken **once**, in the projection — deliberately no second archive test at the claiming
-  site, because a second spelling of one rule is what lets the two disagree later
-  (`an_archive_root_never_forms_a_root_entry`).
-- **The bucket is the only place the cut points are written**: order of magnitude ascending, 0 → 0,
-  1–9 → 1, 10–99 → 2, 100–999 → 3, 1000+ → 4. Coarse deliberately — a board that reshuffles when
-  nothing the user did changed reads as broken, so a remainder must cross a decade to move anything
-  (`a_remainder_changing_by_one_does_not_reshuffle_the_board`). **Bucket 0 is exactly
-  `Readiness::NoBlockersFound`**, a join with the review's own verdict rather than a taste, pinned in
-  two halves across the `retire` seal.
-- **`ranking_bucket`, not `bucket`, is what every ordering key reads**: inside
-  `nearness_render_bucket` it is the bucket itself, above it a single tie value shared with roots
-  that have no projection at all. Separating two roots both far from done bought nothing actionable
-  and cost an unexplainable demotion; tying above the regime makes ranking and statement coextensive
-  by construction, leaving no second rule to drift. Its companion is the invariant stated where
-  `LensParams` lives — **`root_entry_bucket` must not exceed `nearness_render_bucket`**,
-  `debug_assert`ed at the one site params are consumed
-  (`a_root_entry_can_never_form_outside_the_regime_that_states_it`): a root entry states its
-  remainder *unconditionally*, so one qualifying from outside the regime would state a term that did
-  not order it.
-- **A hub states it too, naming the member root that set its term.** `HubEntry.nearness_root` carries
-  that root (a `Location` with empty `rel_prefix`, the shape `RootEntry.root` uses), chosen
-  deterministically — lowest bucket, root path tie-break — and the hub's ordering key reads that same
-  field rather than re-taking a minimum, so a hub's position and the line explaining it are one
-  derivation. `None` is exactly "nearness tied for this hub". A member inside the regime but *above*
-  `root_entry_bucket` stays a hub member and lifts the hub, which is the case that would otherwise
-  rank unstated (`a_hub_lifted_by_an_in_regime_member_names_that_members_root`).
-- **In the key, never in the engine.** The term sits in `rank_key` directly after archive standing
-  and **ahead of gain**: what is left on a root near the end of its story is small *by definition*,
-  so behind a size-led key it would be invisible exactly when it matters most. Behind archive
-  standing, because nearness is meaningless for an archive root and the tie must be reachable. A hub
-  aggregates it as it aggregates every ordinal term: best member.
-- **The nearness line's presence is the explanation.** There is no composite score, so the order
-  explains itself by stating its factors: a place on a root inside the regime carries `N unresolved
-  sources remain on <root>` one line above `gain:`, and the **absence** of the line means nearness
-  could not have moved this entry. The claim is regime membership, deliberately not a per-board
-  counterfactual — computing that would mean sorting the board twice. It is one rule and not two
-  kept in step, because `ranking_bucket` ties every root above the regime, so "nearness could have
-  moved this" and "the board states it" are the same condition
-  (`the_nearness_line_appears_only_where_nearness_moved_the_order`). Which roots the board states is
-  decided **in the lens** (`RankedSweep.stated_remainders`) and merely rendered by the interface.
+### The compared sources
 
-### The root entry
+| Id | Requirement | Derived from |
+|---|---|---|
+| SWEEP-1 | Sweep shall compare the compared sources of all roots on every run, whatever the working directory is. The compared sources are the present sources that are not excluded and not empty. A source on a source root, a source on an archive root and a source on a suspended root are compared sources alike. | T1, T2; register: Sweep ("one fresh, universe-wide pass"), Suspension ("Its copies still count as evidence about other places"), Exclusion ("released from attention"); the user documentation ("across the whole universe", "Excluded content creates no findings and blocks no dismissal"). A comparison over a part of the universe states content as existing nowhere else while a copy lies in the part that was left out. Prevents a directory whose content also lies in the archive, or on a suspended root, from being shown as the only place of that content. Excluded content is resolved, so an excluded source is no content of a subject, is no copy elsewhere, and is in no gain and in no residual. Prevents a place from being ranked for content that the user already dismissed, and a residual that holds content that the user already dismissed. |
+| SWEEP-2 | Sweep shall compute its result from the index as the index is at the time of the run. It shall show no result of an earlier run. | J3; register: Sweep ("one fresh … pass"); the user documentation ("computed fresh on every run"). The user runs sweep again after each exclusion and each apply. Prevents a ranking that still lists a place that the user resolved since the earlier run. |
+| SWEEP-3 | Where sweep left empty sources out of the compared sources, sweep shall state the number of these sources. The number counts the present sources that are empty and not excluded, on all roots. | CANON-23, CANON-Q4; CORE-11; register: Contentless ("stated, never silent"). Every empty file maps to the one object of empty content, so CANON-23 keeps empty files out of the comparison. An excluded empty source has the standing excluded (CORE-11), and is left out as excluded. Prevents empty files that disappear from the result without notice. |
+| SWEEP-4 | Where the number of excluded sources at or under the subject of a finding reaches the emit floor for the number of files, sweep shall state that number with the finding. | CANON-Q4; register: Exclusion. The shares and the amounts of a finding are stated over the compared sources. Prevents the user from reading a share as a statement about everything in the directory, while a large part of the directory is excluded and not counted. |
 
-- **It states a remainder and never claims readiness.** A qualifying source root takes **one slot**,
-  headlined by the root with `(whole root)`, carrying its places as members: without the slot every
-  place on a nearly-done root inherits the boost and three places left becomes three top slots — the
-  flooding the axis exists to prevent, rebuilt on exactly the roots the work means to celebrate. A
-  qualifying root with **one** place forms no entry: one place is already one slot, and carries the
-  remainder fact and the handoff itself. Canon proves NOT READY and never the other side, so no
-  wording here may congratulate; zero renders as `no unresolved sources remain`, which is a fact,
-  and the review the handoff names is what is entitled to judge
-  (`a_root_entry_states_a_remainder_and_never_claims_readiness`).
-- **The handoff is `canon roots retire path:<root> --dry-run`**, a report that **exits 0 on either
-  verdict**, so what is printed runs as printed on a root that is not ready. With **no archive root
-  registered** the ceremony itself refuses (the book would have no shelf), and `--dry-run` says so
-  inside its report and still exits 0. The board can reach that state — with no archive root nothing
-  reads as covered, so only a root holding very few sources buckets low enough to form an entry.
-- **A root entry's members state their own counterpart standing**; a hub's do not. Every ranking
-  factor is a stated fact on the entry, and a root entry ranks on `counterpart_standing` aggregated
-  over members that each have their own — a hub's share one counterpart, whose standing sits on the
-  hub's own headline. It is also the fact that makes acting on a member safe. The words are the
-  surface's existing ones: `counterpart_line`'s `archived`/`present` for a pair, the scattered
-  qualifier's archived-location count for coverage (`member_standing`).
-- **`StructuralFinding.subject_is_root_top` is derived** in `domain/structural/assembly.rs` from the
-  directory tree (the top is the one node with no parent), beside `subject_is_archive` and for the same
-  reason: the interface must never infer root-ness from an empty path prefix. `(whole root)`
-  composes with `(in the archive)`, and an archive root's top gets both markers and no retirement
-  handoff (`the_whole_root_marker_is_derived_not_inferred`).
+### Findings
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| SWEEP-5 | Sweep shall count a compared source at or under a place as having a copy elsewhere only where a compared source that is not at or under that place maps to the same object. | Register: Overlap group ("disjoint locations"), Object. Two copies inside one directory say nothing about another place. Prevents a directory that holds its own duplicates from being shown as held elsewhere. |
+| SWEEP-6 | Where the part of the content of a place that has a copy elsewhere reaches the upper threshold for a subject, and no place above it reaches that threshold, sweep shall report a finding for the place. Where the part of the content of a place that has a copy elsewhere is below the upper threshold and reaches the lower threshold, sweep shall report a finding for the place only where it reports no finding for a directory under the place. Where a place is the subject of a finding, sweep shall report no finding for a directory under that place. | T1; register: Overlap group ("a maximal set of disjoint locations"), Subject. One dismissal of the higher place covers every directory under it. Prevents one situation from being shown once for each of its subdirectories. A place that does not reach the upper threshold is not reported in place of the directories under it: the search continues below it, and a directory under it that reaches a threshold is the subject. Prevents a directory of which nearly all content has copies elsewhere from being reported only as part of a larger directory that also holds much content without copies. |
+| SWEEP-7 | The counterpart of a finding shall be a place that is neither at or under the subject nor above the subject. | Register: Counterpart ("the where-else of the matched content"), Overlap group ("disjoint locations"). Prevents a statement that a directory is inside the directory that contains it, which is true of every directory and resolves nothing. |
+| SWEEP-8 | Where more than one place qualifies as the counterpart of a finding, sweep shall choose a place on a root that is not suspended. Between two such places of which neither is at or under the other, sweep shall prefer the place that holds the larger part of the subject by size. If every place that qualifies is on a suspended root, then sweep shall choose among these places by the same measure. | L4; register: Suspension ("a copy on a suspended root can be pointed out as redundancy but never justifies a dismissal; this is stated, never the headline"), Counterpart. Prevents a finding that sends the user to a place that the user took out of view, while a place in view holds the same copies. |
+| SWEEP-9 | Sweep shall compute the gain and the residual of a finding over the copies on all places and all roots, and not over the counterpart alone. | Register: Residual, Reduction opportunity ("what the residual risks"); the user documentation ("content existing nowhere else in the universe"). Prevents a residual that holds content of which a copy lies in a third place, and amounts that change with the place that sweep gives as the counterpart. |
+| SWEEP-10 | For a finding with a counterpart, sweep shall state: the subject; the counterpart; the relation; the share of the subject that the counterpart holds, by size and by number of files; the standing of the counterpart; when the counterpart and the subject were last scanned; the gain; the residual, or `none` where the subject has no residual. | T1; register: Reduction opportunity ("what acting returns, the counterpart's standing, what the residual risks"), Standing ("A counterpart's standing … is what makes acting on a finding safe"), Sweep ("the sweep points, it never verdicts"), Covered ("silent about shape and worth"); the user documentation. The user decides from these statements whether the place is worth a survey. The time of the last scan shows how old the evidence is. Prevents a choice that rests on a share alone, without what a dismissal would lose and without the state of the place that holds the copies. The relation is a fact about content: that one place holds the content of another says nothing about which of the two is worth more. A statement of the relation in words that prefer one side would let the user read a preference of Canon into the entry. |
+| SWEEP-11 | If a place qualifies as a subject and no single place qualifies as its counterpart, then sweep shall report a scattered finding, and shall state: the subject; that the finding is scattered, a consolidation candidate; the share of the subject that has a copy elsewhere; the number of places that hold the copies; how many of these places are archived; how many of these places are on suspended roots; when the subject was last scanned. | T1; CANON-Q4; register: Suspension ("counts it where leaving it out would mislead"); the user documentation ("When no single counterpart holds the copies, the finding says `scattered`"). A scattered finding has no counterpart, so only the root of its subject can keep it out of the ranking (SWEEP-29). It states the places on suspended roots as a number. Prevents content that is held elsewhere in pieces from being absent from the ranking, and copies on suspended roots from reading as copies that the user can reach now. |
+| SWEEP-12 | Without `--all`, sweep shall leave each finding below the emit floors out of the ranking, and shall state the number of findings that it left out for this reason. | T1; CANON-Q4; the user documentation. Prevents a ranking in which many directories of a few files stand between the large reduction opportunities, and a result that reads as complete while small findings exist. |
+| SWEEP-13 | When the user gives `--all`, sweep shall also show the findings below the emit floors. Sweep shall show such a finding only where its subject is neither at or under, nor above, the subject of a finding above the floors. Each finding above the emit floors shall be the same with and without `--all`. | SWEEP-6; the user documentation (`--all`: "findings below the emit floors"). Prevents a small finding from replacing or dividing a finding that the ranking shows without `--all`. |
+
+### Entries
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| SWEEP-14 | Sweep shall give each finding above the emit floors exactly one position, the first that applies in this order: the suspended-root line of the root of its subject (SWEEP-29); the suspended-root line of the root of its counterpart (SWEEP-29); a member of a root entry (SWEEP-18); a member of a parent entry (SWEEP-16); a member of a hub (SWEEP-15); an entry of its own. A finding that has a position is not available to a later position of this order. | T1, O4; register: Hub, Sweep ("the ranked places where one decision resolves the most"). The order puts the unit of one decision first. Finishing a root resolves more than any one place on it. The places under one directory are resolved by one decision, while the members of a hub can be on several roots and need several decisions. A finding whose subject and whose counterpart are both on suspended roots is counted once, on the line of the root of its subject. A counterpart for which fewer than two findings stay available forms no hub. Prevents a place from being shown in two entries or counted on two lines, and its gain from being counted in two totals. |
+| SWEEP-15 | Where two or more findings that SWEEP-14 leaves available for a hub have the same counterpart, sweep shall show these findings as one hub. The hub shall state: the counterpart on its first line; that the place on the first line is the counterpart that the members share, and that the members hold copies inside it; the number of members; the standing of the counterpart and when the counterpart was last scanned; the sum of the gains of the members, as the total gain; each member with its subject, its relation, its share, its number of files and its size. | T1; register: Hub ("a counterpart shared by many subjects … its headline is the counterpart, not any one subject"); the user documentation. The first line of every other entry is a place that the user might dismiss. The first line of a hub is the place that holds the copies. Prevents the user from dismissing the place that holds the copies, which can leave the content of the members with no copy. Prevents many backups of one library from taking one entry each and moving every other reduction opportunity off the list. |
+| SWEEP-16 | Where two or more findings that SWEEP-14 leaves available for a parent entry have subjects directly under one directory, and the share of that directory is at least 60%, sweep shall show these findings as one parent entry. The share of the directory is the number of compared sources at or under the directory that are at or under the subjects of these findings, as a share of the number of compared sources at or under the directory. The directory can be the top directory of a root. | T1; the user documentation ("Several places under one parent, each with its own counterpart, show as one entry"). Ten subdirectories that each have a counterpart of their own are one situation. Prevents one situation from taking ten entries. The share prevents a first line that stands for a directory of which the findings cover a small part. Below 60% nothing leaves the ranking: each of the findings stays available for a hub or for an entry of its own (SWEEP-14). The members are findings directly under the directory, so sweep groups one level up only. With each level up, the share of the directory that the findings cover falls, and the first line would stand for a much larger directory than the one that the decision concerns. |
+| SWEEP-17 | A parent entry shall state: the directory on its first line; the number of members; the share of the directory, as a percentage; each member with its subject, its relation, its share, the standing of its counterpart, or, for a member that is a scattered finding, the number of its places that are archived, its number of files and its size. Sweep shall state no relation, no gain and no residual for the directory itself. | T1; register: Standing ("A counterpart's standing … is what makes acting on a finding safe"); the user documentation. The members have different counterparts, so each member states the standing of its own. The directory did not qualify as a subject. Prevents a statement about the whole directory that sweep did not compute. |
+| SWEEP-18 | Where a source root has fewer than ten unresolved sources, and two or more findings that SWEEP-14 leaves available for a root entry have their subjects on that root, sweep shall show these findings as one root entry. | O4; register: Retirement; the user documentation ("A source root with few unresolved sources left shows as one entry"). Every place on such a root ranks before the places on roots of a later class of SWEEP-24 that are equal in factors (1) and (2) of SWEEP-22. Prevents the places of one root from taking all first positions of the ranking. An archive root is not retired, so no archive root has a root entry. A root with one finding has no root entry: one finding is one entry already, and states the number of unresolved sources of its root itself (SWEEP-25). |
+| SWEEP-19 | A root entry shall state: the root on its first line, marked `(whole root)`; the number of unresolved sources of the root; the number of members; each member with its subject, its relation, its share, the standing of its counterpart, or, for a member that is a scattered finding, the number of its places that are archived, its number of files and its size. Where the number of unresolved sources is zero, sweep shall state that no unresolved sources remain. | O4, L1; register: Resolution ("Canon can prove unresolved; it never certifies resolved"), Unresolved; the function allocation of the user story map ("It never certifies that a root is ready"). That no unresolved sources remain is a fact. Whether the root is resolved is the judgment of the user, after the readiness review. Prevents the user from retiring a root on the statement of a ranking. |
+| SWEEP-20 | For a parent entry and for a root entry, sweep shall state the sum of the gains of the members as an upper bound, with the words `up to`. Sweep shall not state this sum as a gain. | The user documentation ("two places can each have copies of the other, and only one of them can be let go"). The members of such an entry can hold copies of each other. Prevents the user from expecting that a dismissal of all members resolves the stated amount. |
+| SWEEP-21 | Where two findings are each an entry of their own, each has the relation `mirrors`, and the counterpart of each is at or under the subject of the other, sweep shall show one entry for the two findings. The entry is the finding whose subject is first in the order of paths. The entry shall state the subject of the other finding as a place that also mirrors the subject of the entry. | T1; register: Overlap group. Two places that mirror each other are one overlap. Prevents one overlap from taking two entries. The statement of the other place prevents the loss of the fact that either place can be the one to dismiss. Sweep joins no finding with the relation `inside`, no pair in which the counterpart of only one finding is at or under the subject of the other, and no multi-place entry. Two places of which each is largely inside the other, while each holds much content that the other lacks, are two reduction opportunities, and a join would lose one of them. |
+
+### The ranking
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| SWEEP-22 | Sweep shall order the entries by the following factors, where a factor decides only between entries that are equal in every factor before it: (1) a finding that is ready to assess before a consolidation candidate; (2) a subject on a source root before a subject on an archive root; (3) the number of unresolved sources of the root of the subject, by SWEEP-24; (4) the larger gain by size; (5) the standing of the counterpart, `archived` before `present`, and a scattered finding of which no place is archived last; (6) the smaller residual. A scattered finding is a consolidation candidate. Every other finding is ready to assess. | T1, O4; register: Sweep ("the ranked places where one decision resolves the most"), Standing ("archived above merely-present"); the user documentation ("Ranking"). Prevents the user from starting at a place where a decision resolves little, or where the copies are in a less safe place, while a better place is lower on the list. |
+| SWEEP-23 | Where the subject of a finding is on an archive root, sweep shall mark the subject `(in the archive)`, and shall keep the finding in the ranking. For a hub, factor (2) of SWEEP-22 is decided by the subjects of the members, and not by the counterpart. | Register: Reduction opportunity, Unresolved; the user documentation ("a place on a source root above an equivalent place in the archive"). A place in the archive holds no unresolved content, so a dismissal there resolves nothing of the universe. Prevents a large duplicate inside the archive from standing before the places that the user has to resolve, and a hub of places on source roots from ranking low because the copies are in the archive. |
+| SWEEP-24 | For factor (3) of SWEEP-22, sweep shall compare the number of unresolved sources by these classes: none; 1 to 9; 10 to 99; 100 or more. An entry of an earlier class ranks first. Two numbers in one class are equal for this factor. Every archive root is in the last class. | O4 ("See which root has the least unresolved content"); the user documentation ("A small place on a root close to done outranks a large one elsewhere"). What is left on a root that is nearly resolved is small, so an order by size alone puts it last. Prevents the user from missing the few places that finish a root. The classes prevent a ranking that changes its order when a number changes by one and the user did nothing that concerns the entry. |
+| SWEEP-25 | Where the subject of a finding that is an entry of its own, or the directory of a parent entry, is on a source root that has fewer than 100 unresolved sources, sweep shall state on the entry, on a line of its own, the number of unresolved sources and that root. Sweep shall state no number of unresolved sources on such an entry whose root is in the last class of SWEEP-24. | O4; SWEEP-Q3; the user documentation ("says so on its own line"). The statement is on exactly the entries that factor (3) can have moved. A root entry states the number by SWEEP-19, and a hub by SWEEP-26. Prevents a small entry that stands before a large entry without a visible reason, and a statement on an entry that the factor did not move. |
+| SWEEP-26 | For a hub, each factor of SWEEP-22 that is an order and not an amount takes the best value among the members. For factor (3), the hub shall state the root of the member that gave this value, with the number of unresolved sources of that root. Where the roots of several members are in the same best class, the hub shall state the root whose path is first in the order of paths. Where the root of every member is in the last class of SWEEP-24, the hub shall state no root and no number of unresolved sources. | SWEEP-25, SWEEP-Q3; register: Hub. The members of a hub can be on several roots. Prevents a hub that ranks high because of one member on a root that is nearly resolved, without stating which root. |
+| SWEEP-27 | For a parent entry and for a root entry, factor (3) of SWEEP-22 is decided by the one root of the members. | SWEEP-Q3; SWEEP-19, SWEEP-25. The members of such an entry are on one root, and the entry states the number of unresolved sources of that root. Prevents an entry whose position rests on a root that the entry does not state. |
+| SWEEP-28 | Where two entries are equal in every factor of SWEEP-22, sweep shall order them by the path of the place on the first line. | SWEEP-Q4. Prevents a ranking whose order differs between two runs on the same index. |
 
 ### Suspended roots
 
-- **Computed always, ranked never.** A suspended root is never dropped from the universe — a live
-  directory duplicated entirely inside a suspended one would then read as unique — but reading a suspended
-  place *for resolution* is none of the four things suspension permits (unsuspending it, saying it is suspended,
-  reading its record, counting its copies as evidence), so a view sets the root aside by default. Inclusion is an **ops**
-  question and unchanged; which places earn a slot is a **board** question and belongs to the lens.
-  Two axes, partitioned in `reduction_lens` before grouping:
-  - *Places standing on a suspended root* (`StructuralFinding.subject_suspended` — the field's only
-    consumer).
-  - *Places whose evidence stands on one* — **the parked-evidence sink**, owned by
-    `parked_evidence_root` in `domain/lens.rs`, the one function answering both "does this place
-    leave the board?" and "which root explains it?" so the two cannot disagree. It reads
-    `FindingNature::Verify`, the structural statement *this place's evidence sits on a suspended
-    root*. Archive or source on that root makes no difference — the trigger is the suspension, not what
-    stands on it. A hub leaves whole: every member sharing a suspended counterpart sinks, so the
-    hub never forms.
-- **Subject first**, so a place suspended on both sides is counted once, on the root it stands on, and
-  each place lands in exactly one `SuspendedRootTally` and one cause within it — which is what
-  licenses the *counts* and licenses nothing about bytes: place-disjointness does not make two
-  places' bytes distinct, and the two causes on one root are the same content seen from opposite
-  sides, so the tally type keeps the two masses apart and states the surviving imprecision.
-  Partitioning *before* grouping means a hub that would have lost members never forms and its
-  aggregates are born correct (`a_partitioned_board_matches_one_the_parked_places_never_reached`).
-- **Where it does not apply**: the universe and every quantity computed over it (gain, residual,
-  containment, archive coverage); scattered (`Coverage`) findings, which are neither sunk nor
-  demoted and instead state `suspended_locations` beside the archived count; and context relations,
-  which may name a suspended place — stated, never headlined
-  (`a_suspended_root_stays_in_the_universe_but_leaves_the_board`).
-- **Suspension decides which place is cited as evidence, never what the evidence says.** The
-  counterpart choice in `domain/structural/localization.rs` prefers a scope the user can look at:
-  `find(concentrated && live).or_else(find(concentrated))`. The sort is by `subject_bytes`
-  descending and `concentrated()` tests the same quantity, so this is a strictly narrowing selection
-  over an unchanged sort, inert wherever no live scope qualifies. Citing a different place moves
-  what describes the *cited relation* (`pair_size_pct`, `counterpart_share_pct`, possibly `class`)
-  and nothing computed over every location from `raw`; the cited scope is tracked **by index, not by
-  position-in-sort**, and context relations are every scope except it
-  (`a_live_scope_wins_the_counterpart_choice_over_a_suspended_one`).
-- **Suspension is about attention, never about mount state.** A suspended root is not a disconnected
-  drive, and custody stands — suspending never un-archives. What suspension withdraws is the
-  board's willingness to *invite* an action, not the truth of the claim, and no wording on this
-  surface may conflate the two.
-- **No in-entry furniture for the two demoting axes.** With both axes in force no *shown subject or
-  counterpart* can have a suspended root on either side, so `counterpart_line` and `print_hub` carry no
-  suspended branch and `HubEntry` no `counterpart_suspended` field. Suspension is stated on the
-  footer's own lines and, for scattered evidence, as a location count. **A context relation is
-  different** — it is neither sunk nor demoted (see above), so it is the one shown-entry shape that
-  *does* carry its own marker: `sweep/cli.rs`'s context line prints
-  `crate::core::domain::root::suspended_marker(ctx.location_suspended)` beside a context location's
-  path (`a_context_relation_names_its_own_parked_root`).
-- **The suspended footer**: one line per suspended root, never one per reason — the user thinks in
-  the act they performed. Grammar `<root> suspended — not ranked: <causes> · <way back>`, the two
-  causes running in parallel and differing by one word (*on it* / *with copies on it*), each
-  carrying **its own** figure as an upper bound; never one combined mass. Above three roots
-  (`SUSPENDED_ROOTS_NAMED_CAP`) the lines collapse to a count with the suspended-root listing as the
-  way back, summing each cause across roots and never merging the two. They print **first**, because
-  they explain a board that changed without the user acting on it, and they print under `--all`,
-  because `--all` reveals what the floors and the cap hid, never a root the user suspended. The way
-  back is `canon roots unsuspend` and only that: a sweep-local flag partially undoing
-  `roots suspend` would be a second control for one meaning. "Not ranked", never "hidden" or
-  "removed" — suspension changes position, never existence. **The way back's spelling is no
-  longer the footer's own** — `suspended_lines` builds it through `core::domain::root::WayBack`,
-  the one construction the suspended-root refusal and the unplaceable-receipt hint also speak through, so
-  the round-trip pin proves one command rather than three lookalikes. The footer's grammar and
-  its third verb stay here; only the tail moved.
-- **Known imprecision, stated rather than papered over**: `SweepStats.below_floor_subjects` counts
-  every below-floor subject including suspended ones, so `--all` reveals fewer entries than that count
-  offers. The suspended lines cannot close the gap and must not be described as doing so — the two
-  numbers never appear on one screen (below-floor findings are unassembled by default and so never
-  reach the tally, and the below-floor line is suppressed under `--all`), and reporting them apart
-  would need a second stat the default path deliberately does not compute: localizing below-floor
-  subjects is the work `assemble_below_floors` exists to skip. Held by
-  `below_floor_minus_set_aside_equals_what_rendered_under_all`, over a fixture where every finding is
-  below the floors; across a real board only the direction holds, since hubs and reciprocal dedup
-  collapse findings into fewer entries.
+| Id | Requirement | Derived from |
+|---|---|---|
+| SWEEP-29 | Sweep shall give no entry to a finding whose subject is on a suspended root. Sweep shall give no entry to a finding whose counterpart is on a suspended root, whether that root is a source root or an archive root. | L4; register: Suspension ("Nothing is done on a suspended root", "a copy on a suspended root can be pointed out as redundancy but never justifies a dismissal; this is stated, never the headline"); the user documentation. The suspended root stays in the comparison (SWEEP-1), so this requirement states what sweep leaves out for it. An entry invites the user to act on the subject on the evidence of the counterpart. Prevents an invitation to act on a root that the user took out of view, or on evidence that the user cannot reach until the root is unsuspended. |
+| SWEEP-30 | For each suspended root that holds the subject or the counterpart of a finding of SWEEP-29, sweep shall print one suspended-root line. The line shall state: the root; that the root is suspended; that its places are not ranked; the number of findings whose subject is on the root; the number of findings whose counterpart is on the root; for each of these two numbers, its own sum of gains, as an upper bound; the command that unsuspends the root. Sweep shall not add the two sums. | L4; CANON-Q4; SWEEP-14, SWEEP-20; register: Suspension ("That a root is suspended is never hidden", "counts it where leaving it out would mislead"); the user documentation. The user suspended a root as one act, so one line answers for it. Prevents a ranking that became shorter without a visible reason, and a place that reads as absent while it is only not ranked. The two numbers of one root can concern the same content, seen from the subject and from the counterpart. Prevents one amount that counts the same content twice. |
+| SWEEP-31 | Where more than three suspended roots have a suspended-root line, sweep shall print one statement in place of these lines. The statement shall give: the number of these roots; the two numbers of SWEEP-30, each summed over the roots, with its own upper bound; the command that lists the suspended roots. | SWEEP-30. Prevents the lines of many suspended roots from pushing the ranking off the screen. |
+| SWEEP-32 | Sweep shall print the suspended-root lines, or the statement of SWEEP-31, below the entries of the ranking, and before every other statement that it prints below the entries. `--all` shall give no entry to a finding of SWEEP-29. | L4; register: Suspension ("the user unsuspends it first"); the user documentation ("Each such root gets a footer line", "`--all` does not reveal these places"). The lines explain a ranking that changed while the user did nothing to its places. The other statements below the entries concern what the emit floors and the limit left out, which the user can show with an option. Prevents the explanation of a shorter ranking from standing after statements that do not explain it. `--all` shows what the emit floors and the limits left out, and not what the user suspended. Prevents a second way, beside `canon roots unsuspend`, to bring a suspended root back into view. |
+| SWEEP-33 | Where an entry shows a place other than its counterpart that holds copies of content of the subject, and that place is on a suspended root, sweep shall mark that place as suspended. | SWEEP-44; register: Suspension ("That a root is suspended is never hidden", "stated, never the headline"). Such a place is neither the first line nor the evidence of the entry, so SWEEP-29 does not remove the entry. Prevents the user from taking a copy on a suspended root for a copy within reach. |
 
-### Surface
+### The output
 
-- **The handoff round-trip law**: every handoff line comes from one builder returning
-  `(display, argv)`, and a test parses every emittable argv through the real clap definitions, so
-  CLI drift is a test failure rather than user-facing rot. It covers the footer's ways back too
-  (`suspended_lines`, `every_emitted_argv_parses`): `roots unsuspend` takes a root specifier
-  (`path:<path>`), never a bare path, and a way back that does not run is worse than none. An entry
-  with no pair to compare and no source place to survey builds no line. Parsing never meets survey's
-  refusal, so `sweep_lines::every_printed_line_runs_as_printed` runs a real board's lines. Handoffs
-  judge (survey), never a ready-made exclusion: the journey is find → judge → decide → record.
-- **The anti-creep guard**: no `--where` or population shaping, no per-pair/threshold/scope flags,
-  no JSONL. Drill-down belongs to survey and compare — the sweep must not become a worse survey.
-- **An empty board is an answer, never a false one** (`empty_board_line`, `cli.rs`): the headline may
-  deny that folder-level redundancy exists **only when nothing was withheld from the board**. Where
-  suspension set places aside it says "outside the suspended roots"; where the cap emptied it
-  (`--limit 0`) it names the limit, and the cap precedes suspension because it is the proximate,
-  in-place-reversible cause. The floors are deliberately not in that list — "worth attention" is
-  scoped to *above the floors* by the sentence itself, so a below-floor-only board may still deny,
-  and under `--all` the floors lift unseen, leaving the claim weaker than warranted but never false.
-  A footer contradicting the headline one line later is not a repair for a false headline
-  (`an_emptied_board_never_claims_there_is_no_redundancy`).
-- **The board's order is total, and `entry_order` is where it is spoken**: ranking key, then place,
-  then **entry kind** (the axes' own claiming precedence). The last term exists because two entries
-  can reach the same key *and* the same place — a run headlined at the directory a hub's members point
-  into — while within one kind a path is unique by construction; without it `sort_by`'s stability
-  decides, leaving the answer resting on a property of the construction loops that nothing states
-  and any reordering would silently break. The comparator is named rather than inlined because the
-  tie it closes is unreachable through `reduction_lens`, so a test driving the whole lens cannot
-  tell a total comparator from a lucky one
-  (`the_board_order_is_total_so_a_full_tie_cannot_rest_on_construction_order`).
+| Id | Requirement | Derived from |
+|---|---|---|
+| SWEEP-34 | Where the user gives neither `--limit` nor `--all`, sweep shall show the first 10 entries of the ranking. When the user gives `--limit <N>`, sweep shall show the first N entries. | T1; the user documentation ("Show up to N leaderboard entries (default: 10)"). The user needs the best places, not all places. Prevents a result of hundreds of entries in which the first ones leave the screen. |
+| SWEEP-35 | When the user gives `--all`, sweep shall show every entry and every member of each multi-place entry. | T1; the user documentation ("every entry, every place of a multi-place entry"). Prevents a member that the user can reach by no option. |
+| SWEEP-36 | Without `--all`, sweep may show only the first members of a multi-place entry. Where it does, sweep shall state on the entry the number of members that it did not show, and that `--all` shows them. | CANON-Q4; the user documentation ("… 34 more (--all)"). Prevents the user from taking the members shown for all members of the entry. |
+| SWEEP-37 | Sweep shall print the path of each place in full. | T1; SWEEP-39. The place is what the user reads an entry for, and the user gives the path to the next command. Prevents a shortened path that the user cannot tell from another path, and cannot enter. |
+| SWEEP-38 | Where the subject of a finding is the top directory of a root, sweep shall mark the subject `(whole root)`. The mark can stand together with the mark of SWEEP-23. | L1; the user documentation. Prevents the user from reading the path of a root as a directory inside a larger root. |
+| SWEEP-39 | Sweep shall print a handoff with an entry, in these forms: for a finding with a counterpart, `canon survey <subject> --other <counterpart>`; for a hub, `canon survey <subject of the first member> --other <counterpart>`; for a parent entry, `canon survey <directory>`; for a root entry, `canon roots retire path:<root> --dry-run`. | T1; register: Counterpart ("the handoff maps a counterpart onto survey's `--other`"), Sweep ("the sweep finds, survey judges"); the user documentation. Prevents the user from having to compose the next command from the paths of the entry. The readiness review ends with the status 0 for either verdict (the user documentation of `roots retire`), so its handoff runs on a root that is not ready. |
+| SWEEP-40 | The place that a `canon survey` handoff gives as the scope shall be on a source root. Where the directory of a parent entry is on an archive root, the handoff shall give as the scope the counterpart of the first member whose counterpart is on a source root, and the subject of that member as `--other`. If an entry has no place on a source root that the handoff can give as the scope, then sweep shall print no handoff with the entry. | SWEEP-Q5; the user documentation ("an entry with none has no single place on a source root to compare", "Survey works on source-side selections: a scope inside archive roots is refused"). Prevents a printed command that survey refuses. A printed command that fails is worse than none. |
+| SWEEP-41 | A handoff shall be a command that reports and changes nothing. | T1; the function allocation of the user story map ("It recommends no action"); register: Sweep ("the sweep finds, survey judges, the user decides, the ceremony records"). Prevents a dismissal on the evidence of a ranking, without the judgment of the pair. |
+| SWEEP-42 | Sweep shall show with a finding that is an entry of its own the notes that are recorded at or under its subject. For a parent entry and for a root entry, sweep shall show the notes and state the number of excluded sources (SWEEP-4) once, for the place on the first line, and not for each member. | O2 ("The note is shown when the user returns to the location"); register: Note. A note at or under a member is also at or under the place on the first line. Prevents a note that the user wrote about a place from being absent where the place is ranked, and a note or a number that is printed twice in one entry. |
+| SWEEP-43 | If the ranking holds no entry, then sweep shall state that the ranking holds no entry. Sweep shall state that it found no reduction opportunity only where neither `--limit` nor SWEEP-29 kept a finding out of the ranking. Where `--limit` kept every entry out, sweep shall state the limit. Where SWEEP-29 kept findings out and `--limit` kept none out, sweep shall state that it found none outside the suspended roots. A finding below the emit floors does not prevent the statement that sweep found no reduction opportunity. | T1; CANON-Q4; register: Suspension ("never a false 'empty'"). The statement speaks of reduction opportunities above the emit floors. Prevents the user from concluding that the universe holds no redundancy, while the limit or a suspended root kept the findings out. |
+| SWEEP-44 | An entry of a finding with a counterpart shall state the other places that hold copies of the subject, each with the share of the subject that the place holds by size. | T1; SWEEP-8, SWEEP-33; register: Suspension ("a copy on a suspended root can be pointed out as redundancy"), Counterpart ("the where-else of the matched content"). Sweep gives one place as the counterpart, and other places can hold copies too. Prevents the user from taking the counterpart for the only place that holds copies, and a place that SWEEP-8 did not choose from disappearing from the entry. |
+
+## Quality requirements (ISO/IEC 25010:2023)
+
+| Id | Characteristic – sub-characteristic | Requirement | Fit criterion | Refined by |
+|---|---|---|---|---|
+| SWEEP-Q1 | Functional suitability – Functional correctness | Invariant: the subjects of the findings shall be disjoint, and the subject and the counterpart of a finding shall be disjoint. | For every index, no subject of a finding is at or under the subject of another finding. No counterpart is at or under its subject, or above it. A parent entry adds no finding for the directory on its first line. | SWEEP-5, SWEEP-6, SWEEP-7, SWEEP-13, SWEEP-17 |
+| SWEEP-Q2 | Functional suitability – Functional correctness | Invariant: sweep shall account for each finding above the emit floors exactly once. | With `--all`, each finding above the emit floors is exactly one of: an entry of its own; a member of exactly one multi-place entry; the place that an entry states by SWEEP-21; a finding counted in one number of one suspended-root line or of the statement of SWEEP-31. The total gain of a hub holds the gain of no finding that SWEEP-29 keeps out. | SWEEP-14, SWEEP-21, SWEEP-29, SWEEP-30 |
+| SWEEP-Q3 | Interaction capability – Self-descriptiveness | Each factor that decides the position of a finding with a counterpart shall be stated on its entry. A multi-place entry shall state the factors that SWEEP-15, SWEEP-17, SWEEP-19, SWEEP-25 and SWEEP-26 require. | For a finding with a counterpart, the value of each of the six factors of SWEEP-22 can be read on the entry. An entry states a number of unresolved sources exactly where factor (3) can have moved it. A hub states the standing of its counterpart. A parent entry and a root entry state the standing of the counterpart of each member. | SWEEP-10, SWEEP-15, SWEEP-17, SWEEP-19, SWEEP-23, SWEEP-25, SWEEP-26, SWEEP-27 |
+| SWEEP-Q4 | Functional suitability – Functional correctness | The order of the ranking shall be a total order. | Two runs of sweep on the same index, with the same options, print the same entries, with the same members, in the same order. | SWEEP-21, SWEEP-22, SWEEP-28, SWEEP-D7 |
+| SWEEP-Q5 | Interaction capability – Operability | Each handoff, and each command that a suspended-root line or the statement of SWEEP-31 gives, shall run as printed. | Each handoff and each command of a suspended-root line, entered unchanged, is accepted by the argument parser of Canon. No `canon survey` handoff is refused for the reason that its scope is on an archive root. | SWEEP-39, SWEEP-40, SWEEP-30, SWEEP-31 |
+| SWEEP-Q6 | Functional suitability – Functional correctness | The number of unresolved sources that sweep states for a root shall be the number of the readiness review. | For every source root, at one state of the index, the number that sweep states equals the number of unresolved sources that `canon roots retire --dry-run` states for that root. Sweep states that none remain exactly where the readiness review reports that it found no blockers. | SWEEP-19, SWEEP-24, SWEEP-25 |
+| SWEEP-Q7 | Functional suitability – Functional correctness | Invariant: suspending or unsuspending a root shall change neither the gain nor the residual of a finding, and shall not change which places are subjects. | For an index with a root suspended and the same index with that root unsuspended, the findings have the same subjects, the same gains and the same residuals. They differ only in the counterpart that SWEEP-8 chooses and in what the finding states about that counterpart (the relation, the share, the standing, the time of the last scan), in the other places that SWEEP-44 states, in the number of places on suspended roots of a scattered finding, and in the position that SWEEP-14 gives. | SWEEP-1, SWEEP-8, SWEEP-9, SWEEP-29 |
+
+## Constraints
+
+| Id | Constraint | Derived from |
+|---|---|---|
+| SWEEP-C1 | Frame condition: sweep shall change nothing. It shall not change the index, shall record no decision, shall write no receipt, and shall not create, change or delete anything in a root. | Register: Sweep ("the sweep finds … the ceremony records"); CANON-7. A command that the user runs after every round of work, only to look, has no effect to confirm or to record. |
+| SWEEP-C2 | Sweep has no option that selects sources or places, that sets a threshold, or that gives a pair of places to compare. It has no output form for another program. It has no option that ranks the places of a suspended root. | Register: Sweep ("Survey's unanchored counterpart — the sweep finds, survey judges"), Suspension. The examination of one place or one pair belongs to `survey` and `compare`. An option of sweep that brings a suspended root back would be a second control beside `canon roots unsuspend` for one meaning. |
+
+## Known limitations (accepted risks)
+
+- Sweep reads the index and not the disk. It compares a file that changed or was deleted since
+  the last scan as the index records it. An entry states when its places were last scanned.
+- No function leads from an entry to the archive or exclude action for it (X2 and P2 on the
+  map). The handoff leads to the judgment, not to the action (SWEEP-41).
+- The user cannot record that the residual of a directory needs no further action (T3 and P3 on
+  the map). Sweep lists such a directory again on every run.
+- Sweep has no filter by root (the gap of O4 on the map; SWEEP-C2).
+- The amount of a parent entry, of a root entry and of a suspended-root line is an upper bound
+  (SWEEP-20, SWEEP-30). Sweep does not state the amount that a dismissal of all members
+  resolves. It states an amount that this does not exceed.
+- On one suspended-root line, the two amounts can count the same content (SWEEP-30).
+- The number of findings below the emit floors (SWEEP-12) includes findings on suspended roots,
+  and findings that SWEEP-13 does not show. `--all` therefore shows fewer findings below the
+  floors than that number states.
+- With `--all`, the statement of an empty ranking (SWEEP-43) speaks of the findings above the
+  emit floors only, also where no finding below the floors exists.
+- A parent entry on an archive root has no handoff where no member has a counterpart on a
+  source root (SWEEP-40).
+
+## Interfaces
+
+- Command: `canon sweep`, with `--limit <N>` and `--all`.
+- Sweep takes no path, no `--where`, no `--include` and no `--global`. Sweep takes no scope, so
+  CANON-1 to CANON-6 do not apply to it.
+- SWEEP-C1 states that sweep is not effectful, so CANON-7 requires no decision of it.
+- The commands that sweep prints are `canon survey <place>`, `canon survey <place> --other
+  <place>`, `canon roots retire path:<root> --dry-run`, `canon roots unsuspend path:<root>` and
+  `canon roots --suspended`. The specifications of `survey`, `retire` and `roots` state what
+  these commands do.
+- A suspended-root line has the form that the specification of `core` gives to the sentence
+  about a suspended root (its architecture decision D9), with the verb part `not ranked`.
+- Sweep shows notes (SWEEP-42). The specification of `notes` states what a note is and where a
+  note is recorded.
+
+## Architecture decisions
+
+| Id | Decision | Rationale |
+|---|---|---|
+| SWEEP-D1 | Sweep computes in two stages. The first stage computes the findings: the subjects, the copies, the relation, the gain and the residual. It orders nothing and forms no entry. The second stage is a pure function over the findings. It decides the order, the entries, the join of SWEEP-21 and the positions of SWEEP-14. The first stage does not refer to the second stage. The number of unresolved sources per root and the numbers behind the share of a parent entry are inputs of the second stage, and no output of the first. The first stage states, with each finding, which of its places are on suspended roots: the subject, the counterpart, and each other place of SWEEP-44. Beyond these statements, the first stage uses the suspension of a root in two places only: the choice of the counterpart (SWEEP-8) and the number of places on suspended roots of a scattered finding (SWEEP-11). Neither orders anything. The interface layer decides nothing about order or entries. It applies only the limit of members of SWEEP-36. | A reduction opportunity is an overlap group read for dismissal (register: Reduction opportunity). A finding can also point toward claiming (register: Sweep). With the findings free of ranking, a second reading of the same findings is a second function and no rewrite. A ranking that is computed in the wrong stage still ranks correctly, so no test of behaviour detects it. The direction of the reference between the stages is what can be checked. That a place of a finding is on a suspended root is a fact about the place, and the second stage needs it for SWEEP-29. Stating it decides no position. |
+| SWEEP-D2 | The thresholds are constants with a name each, in one place per stage. The first stage holds the two thresholds for a subject (SWEEP-6), the threshold for a counterpart, the cap for content that very many places hold, and the emit floors. The second stage holds: fewer than ten unresolved sources for a root entry (SWEEP-18); fewer than 100 for the statement of SWEEP-25; two findings for a parent entry or a root entry; 60% for the share of a directory (SWEEP-16). The limit of a root entry does not exceed the limit of the statement. A new calibration changes a value and no code path. The user sets no threshold (SWEEP-C2). | The values come from calibration and can change. One place per stage keeps a change of a value away from the logic, and keeps the constants of the ranking apart from the constants of the findings (SWEEP-D1). A root entry states its number of unresolved sources always. If a root entry could form above the limit of the statement, it would state a number that did not order it (SWEEP-Q3). |
+| SWEEP-D3 | Sweep keeps no result between runs and has no cache. If the computation becomes too slow, the remedy is a stored index of the relations that records the state of the sources from which it was computed. | SWEEP-2. A cache without that record shows a result of an earlier state of the index, and nothing on the screen shows it. |
+| SWEEP-D4 | The operations layer decides, in one place, which sources are compared sources (SWEEP-1, SWEEP-3). The findings and the share of a parent entry are computed from this one set. Sweep applies CANON-23 itself, with the one owner of the test for empty content (CANON-C8; register: Contentless), and counts the empty sources that it leaves out. | Which sources a command compares is the rule of that command. A share whose two parts are counted over different sets is wrong: an excluded or an empty source in the directory, and not in the findings, would lower the share of a directory that the findings cover. A shared structure that leaves empty content out without a count cannot give the number of SWEEP-3. |
+| SWEEP-D5 | Sweep takes the number of unresolved sources of a root from the owner that the readiness review also uses (CANON-C8), with the same input. The owner counts the sources of the root that have the standing unresolved (CORE-11). Sweep has no count of its own. | SWEEP-Q6. A second count drifts from the readiness review, and the user would find another number in the review than on the entry that sent the user there. |
+| SWEEP-D6 | Every handoff, and every command that a suspended-root line or the statement of SWEEP-31 gives, is built in one place, which returns the text to print and the list of arguments together. Each such list of arguments is checked at build time against the argument definitions of Canon. | SWEEP-Q5. A change of the command line then fails the build, and does not leave a printed command that no longer runs. A printed command that does not run is worse than none. |
+| SWEEP-D7 | The comparison of two entries has a last key after the path of SWEEP-28: the kind of entry, in the order of SWEEP-14. | SWEEP-Q4. Two entries of different kinds can have the same place on the first line. The second stage of SWEEP-D1 gives no such pair equal values in every factor, so no input reaches this key and no test of behaviour shows whether the key exists. Without the key, the order of two entries that are equal in every factor and in the path would rest on the order in which the code builds the entries, which nothing states. |
