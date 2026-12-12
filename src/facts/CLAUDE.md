@@ -1,125 +1,311 @@
-# facts/ — fact distribution, maintenance, and JSONL import
+# facts
 
-`canon facts` (distribution and coverage reporting), `canon facts delete`/`prune-*`
-(maintenance), `canon facts convert` (a key's type conversion), and `canon import-facts` (JSONL
-import). A leaf subsystem: no sibling
-reaches in, and it reaches no sibling.
+Component specification: requirements (ISO/IEC/IEEE 29148, EARS) and an arc42 black box
+description.
 
-**Strata**: `domain.rs` — the import-vocabulary half of the fact noun (`ContentFactOnSource`,
-`is_content_fact`, `import_key`, `delete_key` — which, like the conversion's `read_convert_name`, reads
-a name as typed (`expr::NameReading`), where import reads it as written), and what arrives and what
-becomes of it: `JsonFact` (a value as the JSON its tool wrote, a number in its own spelling),
-and `decide`, which fits one value to its key's type as a `Disposition` — stored, or skipped
-for a `SkipCause`; and the deletion's nouns, `FactSide` (`--on`), `TypeWord` (the type words
-`--value-type` and `--to` read) and `DeleteRefused`. Text is read through `core::domain::conversion`'s table, times through
-`core::domain::time::reading`, never as epoch seconds. `repo.rs` — the SQL only facts
-performs: upsert, the fact-promotion reads and writes,
-counting, reading the objects holding a key's fact, and deleting by criteria, the stale/excluded prunes, and the conversion's writes by
-fact id, plus the private `value_type_clause`, `object_facts_of_key` and `fill_temp_objects`. `domain/convert.rs`, `ops/convert.rs` and
-`cli/convert.rs` — `canon facts convert`, in the same three strata. `ops/report.rs` — the
-report's four tables as typed rows (`compute_all_keys`, `compute_distribution`,
-`compute_grouped_distribution`, `compute_root_distribution`): each row's cell, count, filter and
-mark, a mixed value's type, and the lines under its table, the header and every line's filter as
-`--where` text, composed here because a row's filter is a typed result a
-second reader takes; `report_keys`, the one owner of a report's defaults (`|year` for a
-modification time, `|bucket` for a size, by the key the name reads as), applied once to the main
-key and every grouping key; `--by-root` is a grouping position, never the text `source.root`, so a
-typed root key prints values. Marks are decided over the whole selection before `--limit`; the
-interface sizes every column by display width, cuts nothing, writes a mixed value's type after
-its cell and shows a control character in the header and the lines as its picture. `ops/tests/` — the report's
-tests and the read-back round trip's verifier, sharing one library builder. `ops/maintain.rs` — the delete and prune plan/execute
-pairs. `ops/import.rs` — `import_batch`, one batch of records, and the summary's
-composition. `cli.rs` — the `canon facts` command surface. `cli/import.rs` — the
-`canon import-facts` one: the reader thread, the batch loop, and the way-out lines.
+This page states the required behaviour of facts. The code states the actual behaviour. A
+difference between the two is a defect in the code, unless the product owner changes the
+requirement.
 
-**The fact noun is split, not moved.** `FactEntry`, `FactType` and `FactValue` stay in
-`core::domain::fact`, and `batch_fetch_for_sources` stays in `core/repo/fact.rs`, because
-`archive` and the expression facility consume the nouns, and `archive` the fetch — only what
-facts alone speaks lives here. `ops/report.rs` reads values through `expr::fetch_row_values`,
-one per source, typed, and the key list's counts through `expr::count_values_by_key`; it spells
-no `--where` text, every row's filter being the facility's (`expr::RowFilter`). The key listing's
-Type is the key's (`core::repo::fact::key_types`), never the scope's.
+## Purpose and responsibility
 
-**The conversion writes exactly the key's row set.** It reads every fact of the key through
-`core::repo::fact::key_census`, the row set `key_types` reads, and a source's value through
-`expr::source_value`. The act takes the write lock (`IMMEDIATE`) first and plans and checks
-`--allow` again inside it, so a count that changed since the preview refuses before anything is
-written. Its recorder starts on the transaction, so a refusal or a failure rolls the decision row
-back with the writes, as `exclude`'s does. `the_conversion_leaves_one_type_wherever_the_facts_sit`
-pins the write set.
+Facts holds the commands that store, report and maintain facts (register: Fact, Content fact,
+Enrichment). It has five commands:
 
-**Four of this subsystem's six decision sites arm their recorder, the conversion's rolls back
-with its transaction, and `execute_delete` can do neither.**
-An armed recorder holds a shared connection for the whole run, and the delete needs a mutable
-one — `delete_by_criteria` fills a temp table through `core::repo::db::populate_temp_sources`,
-which opens a transaction of its own. Narrowing that helper would trade the compile-time
-refusal that keeps those fills out of an outer transaction for a runtime error, tree-wide, so
-`execute_delete` settles through its own wrapper instead: one `Err` arm over a private
-`delete_body`, which is the shape scan and retirement already hold.
-`a_failed_fact_delete_settles_interrupted` is its declaring test, and the architecture test's
-census carries the file's two shapes as two rows.
+- `canon import-facts` stores the facts that an external tool computed. It is the incoming half
+  of enrichment: Canon provides the infrastructure, and the tools provide the knowledge of file
+  formats (AD-5). `canon worklist`, of the component `worklist`, is the outgoing half.
+- `canon facts` reports which keys the sources of a selection have, and how the values of a key
+  are distributed over those sources.
+- `canon facts convert` shows what the facts of a key hold, and changes the type of the key.
+- `canon facts delete` deletes the facts of a key for a selection.
+- `canon prune` deletes stale facts, the facts of excluded sources and of excluded content, and
+  objects that no present source holds and that are not excluded, together with the sources
+  recorded as deleted that map to them.
 
-**A deletion's lines are composed once, on `DeletePlan`** (`ops/maintain.rs`), the key through
-`printed_key`; the preview and the summary share one tail, so the record keeps the reach the preview
-showed. `DeleteRefused` carries the two answers given before anything is read: the content hash, by
-the key a name reads as, in convert's words (`content_hash_answer`), and `--value-type duration`,
-since an import stores every value Canon knows as a duration as a number.
+The user relies on facts in three ways. A filter selects by the facts that `import-facts`
+stored, and a pattern places files by them. The user enters a row of the report as a filter of
+an effectful command. A conversion and a deletion remove values that only a new import brings
+back.
 
-**A batch is one write transaction.** `import_batch` takes the write lock (`IMMEDIATE`) before it
-reads the batch's key types, so another writer changing a key's type cannot interleave with the
-decision, and each record runs in a savepoint: a record that fails is undone whole, its facts,
-counts and any first type it gave a key. The batch loop closes a batch at `BATCH_RECORDS` or
-`BATCH_WINDOW` after its first record; the input is read on a detached thread so a batch never
-holds the lock waiting on a slow pipeline. `an_import_and_a_type_change_never_interleave_on_one_key`
-pins the lock.
+Facts realizes the user tasks G3 (together with `worklist`), G4, D1 (together with `ls`), D2
+and K4 of the user story map (`product/MAP.md`). It serves the user task K5 (`import-facts
+--allow archived`, `facts --include archived`). The supporting actor "External tools" of the
+map sends the import lines.
 
-**The way-out lines live in the interface; the summary does not.** The per-key lines are for the
-screen alone, so `cli/import.rs` words them, one exhaustive `match` over `SkipCause`. The summary
-is also the decision record's, so `ops/import.rs` composes it.
+Terms used on this page:
 
-**`import_run` takes its input as `impl BufRead + Send`, and its stderr as a writer.** The caller
-passes stdin and stderr; a test passes a reader that breaks partway or is held open, and a buffer
-it reads. A run that stops early, on a broken input or a batch that cannot be written, settles
-explicitly rather than leaving it to the armed recorder behind it, because there — and nowhere else in this subsystem — the counts, the touched roots and
-the error text are all in hand. The scopes are the load-bearing part: `record_scopes` otherwise
-runs only after the loop, so a run that died mid-stream would leave a scope-less row, absent
-from a scoped `trail` view — invisible from the directory being enriched.
+- **Tool**: an external program that reads the entries of `canon worklist` and writes import
+  lines. The user documentation calls a tool a processor.
+- **Import line**: one line of the input of `import-facts`: a JSON object with the fields
+  `source_id`, `basis_rev` and `facts`. The user documentation calls an import line a record.
+  This page does not, because the product-level specification uses "record" for what Canon
+  keeps about a decision.
+- **Revision**: a counter that the index keeps for each source. The revision of a source
+  increases when Canon records a change of the size or of the modification time of the source.
+- **Batch**: the import lines whose facts import-facts commits together (FACTS-D4).
+- **Facts of a key**: all facts that the index holds for one content fact. Some are stored on
+  sources and some on content (register: Fact).
+- **New key**: a content fact that has no facts. A new key has no type (FACTS-9).
+- **Text key**, **number key**, **time key**: a key whose type (CANON-29) is text, a number or
+  a time.
+- **Mixed type**: the type of a key whose facts hold more than one type.
+- **Hint**: a value of an import line that is written as a JSON object with the fields `value`
+  and `type`. The field `type` gives the word of the hint. Import-facts reads the hints
+  `datetime`, `duration` and `number` (FACTS-15).
+- **Report key**: a key expression given with `--key` or `--group-by` (the specification of
+  `expr`).
+- **Row**: a line of a report that gives a number of sources.
+- **Row filter**: the filter that the report gives for a row.
+- **Preview**: what `facts convert --to`, `facts delete` and `prune` print without `--yes`. A
+  preview is a dry run: it changes nothing and records nothing (CORE-23).
+- **Class**: one of unchanged, lossy and removed. A conversion puts each fact of the key in one
+  class (FACTS-43).
 
-**The two commands keep separate cli files.** They share no helper, type or call — "parse,
-dispatch, display" is a property every cli file has, not a bond between these two. Their
-entry points are `run` and `import_run`, because one barrel cannot carry two `run`s.
+## Context of use (ISO 9241-11)
 
-**The import refuses suspended roots per record, not per run.** A record naming a source on
-a root the user suspended is set aside and counted (`RecordSkip::Suspended`, stated in the
-summary), never written and never fatal: refusing the whole batch over one suspended root would break
-an import that is otherwise entirely legitimate, while writing the facts would be a write inside
-the closet. The check stands ahead of the object link and the fact promotion, so the suspended root
-is not touched at all — and ahead of `touched_roots`, so a set-aside record never puts its root in
-the decision's scope.
+- A pipeline: `canon worklist … | <tool> | canon import-facts`. A root holds more than a million
+  files, the tool reads each file, and the import runs for hours. No person watches it.
+- A tool is slow. Import lines arrive with long pauses between them.
+- A tool that another person wrote gives values in its own forms: a date as text, a number as
+  text, true and false, a list, an empty date such as `0000:00:00 00:00:00`.
+- The user imports a classification that was made in another program, such as the tags of a
+  file manager (G4).
+- The import is stopped, or its input ends with an error, after a part of the import lines.
+- A file changes between the worklist and the import.
+- Several Canon processes run concurrently: a second import, a conversion, a command that
+  selects by a filter.
+- The first import of a key gives the key a type. The user finds later that the type is wrong
+  (K4).
+- The user does not know which keys exist (D2). The user reads the report, and enters a key and
+  a row of the report as a filter of `ls`, of `exclude set` or of `cluster generate`.
+- The content of a source has copies on several roots, among them archive roots and suspended
+  roots.
+- A root is suspended. The storage of a root is detached.
+- A key holds a space. A value holds a character that the terminal cannot show.
 
-**Each cli file carries its own drift-baseline entry.** Both call
-`core::repo::root::fetch_all`, and the architecture test's baseline keys on the violating
-file's own path, so a single entry naming one of them leaves the other unmatched and
-fails the build. Repairing one call site deletes that file's entry, never both.
+## Functional requirements
 
-**Barrel** (`facts.rs`), `main.rs`-facing: `run`, `import_run`, `delete_facts`,
-`DeleteOptions`, `prune_stale`, `prune_orphaned_objects`, `prune_excluded_facts`, `convert`,
-`ConvertOptions`, `TypeWord`, `ConvertRefused` and `DeleteRefused`,
-plus `compute_distribution`, which the source-value law's verifier reads, and `plan_convert`,
-which the contentless-law canary reads. `cli.rs` declares `pub(super) mod import;` and
-`convert` the same way, and `ops.rs` declares `report`/`maintain`/`import`/`convert` the same way, so nothing below the front door is reachable
-from outside it. No repo-tier item is on the barrel: nothing else reaches facts.
+Every requirement in these tables has priority Must have.
 
-**The stale and excluded prunes stop at suspended roots; the orphan prune needs no check.** They
-leave every fact on a source present on a suspended root, and on content only such sources hold;
-the facts of sources that are gone, and of content an unsuspended root or no present source holds,
-still go (the register's *Suspension*: suspended means no acts, a deleted file holds nothing).
-`prune-orphaned-objects` touches only gone sources and content no present source holds, so it
-needs no check. The reach is two private SQL fragments in `repo.rs` (`source_in_reach!`,
-`content_in_reach!`), built into one condition per prune that its count and its delete both run,
-so the preview is the act. Nothing is printed about what suspension kept: a wide act ignores
-suspended content silently. The excluded prune also keeps `expr::CONTENT_HASH`, the content's
-identity, so `hashed?` and `hash?` agree; it is never stored on a source, so only the content side
-guards it. Pins: `the_prunes_leave_what_a_closed_door_holds`,
-`the_excluded_prune_keeps_the_content_hash`.
+### `import-facts`: the import line
 
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-1 | Import-facts shall read import lines from the standard input as JSON Lines: each import line is one JSON object on a line of its own. The field `source_id` gives the source, by the id that `worklist` printed for the source. The field `basis_rev` gives the revision that `worklist` printed for the source. The field `facts` is a JSON object that gives a value for each name. Import-facts shall store no fact for an import line that lacks `source_id` or `basis_rev`. Import-facts shall accept an import line that also holds the other fields of an entry of `worklist`, and shall ignore those fields. | G3; actor External tools; the user documentation (the table of the input format; a tool "passes through the worklist entry and merges facts"). A tool that adds its facts to the entry of `worklist` sends the other fields of the entry too. Prevents a pipeline that fails for such a tool, and a fact that is stored on another source than the one whose file the tool read. |
+| FACTS-2 | Where import-facts stores a value whose name does not start with `source.`, it shall store the value as a content fact. A name that starts with `content.` is that content fact. A name that starts neither with `content.` nor with `source.` is the content fact of that name. This holds also where the name is the name of a built-in key: a value under the name `size` is stored as `content.size`. Import-facts shall take a name as the tool wrote it: a quote, a `\|` and a `[` in the name are part of the name. | G3, G4; register: Source fact ("never imported"), Built-in key; the user documentation ("A name is stored under `content.`"; a content fact imported under the name of a built-in key "is stored as `content.size` and so on"). EXPR-1 states which key a name is where a person enters it. A tool writes the name of a tag or of a metadata field, and every character of it belongs to the name. Prevents an imported value from taking the place of the size, the file name or the id of a source, and a field of a tool from being stored under another name than the tool wrote. |
+| FACTS-3 | When an import line gives a value under the name `hash.sha256`, import-facts shall take the value as the content hash of the source. The source then maps to the object of that hash (register: Object). Where the index holds no object of that hash, import-facts shall create the object. Where import-facts stores nothing for an import line (FACTS-5 to FACTS-7), it shall take no content hash from that import line. | G3; register: Object, Content fact ("the content hash Canon records when it hashes"); EXPR-28; the user documentation ("`hash.sha256` creates or links an object"; hashing through the pipeline after `scan --no-hash`). Prevents a source that a tool hashed from staying without a content hash. Such a source is never covered and never found as a duplicate. |
+| FACTS-4 | When an import line gives a value for a key, and the place where the register (Fact) puts the new fact already holds a fact of that key, import-facts shall replace the value of that fact. | G3, K4; register: Fact; the user documentation ("Import replaces a key's existing value, so no delete is needed first"). Prevents two values of one key in one place, and a second pass of a corrected tool that leaves the wrong values in place. |
+
+### `import-facts`: the sources that it stores facts for
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-5 | If the `basis_rev` of an import line differs from the revision that the index holds for the source, then import-facts shall store nothing for that import line, and shall count the import line in the summary as stale. | G3; the user documentation ("Revision from the worklist for staleness check (required)"; "A `basis_rev` counter that increments when size or mtime changes"). The tool read the file in another state than the index now records. Prevents a fact that a tool computed from one state of a file from being stored for another state of the file, or on content that the file no longer has. |
+| FACTS-6 | If the source of an import line is on an archive root and the user did not give `--allow archived`, then import-facts shall store nothing for that import line, and shall count the import line in the summary. Import-facts shall require no acknowledgement for an import line because its source is excluded. | K5, G3; CANON-20, CANON-Q4; the user documentation ("Facts for sources in archive roots are skipped without `--allow archived`"). Sources on archive roots are a selection that is not the default, and the user acknowledges it. `--include all` brings excluded sources into a worklist, and the import needs `--allow archived` for the sources on archive roots only. Prevents a pass over all roots from importing facts for sources on archive roots without the user's acknowledgement (CANON-20), an import that stores less than the tool sent without a statement, and an import line that is left out only because its source is excluded. |
+| FACTS-7 | If the source of an import line is on a suspended root, then import-facts shall store nothing for that import line, shall count the import line in the summary as on a suspended root, and shall continue with the next import line. | Register: Suspension ("Nothing is done on a suspended root"; a view or an act that covers more than the suspended root "leaves that root out"); CANON-Q4; L4; FACTS-3, FACTS-20; the user documentation (the section "Suspended Roots" of the page on `import-facts`, with the summary "skipped 2 records: 2 on suspended roots"). An import over several roots is legitimate for every other root. A suspended archive root is a suspended root, so `--allow archived` changes nothing here. Prevents a write on a root that the user took out of reach, and the refusal of a whole import because one import line concerns a suspended root. |
+
+### `import-facts`: values and types
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-8 | Import-facts shall store a value in the type of its key (CANON-29), or shall not store the value. The type that the first stored value gives to a new key (CANON-29) holds for every later value of the key, also in the same run. | CANON-29; G3, G4, K4; the user documentation ("A key has one type. Its first import sets it, and a later value that does not fit is skipped and counted"). The type of a key is derived from all facts of the key, on every root and for every source, so a value must fit also where every fact of the key is on a suspended root. Prevents a key of mixed type, which a filter and a pattern refuse (EXPR-10), and a value that is changed to fit the key. |
+| FACTS-9 | A key that has no facts has no type. When a key has no facts, however its last fact went, the next import shall give the key its type as it does for a new key (FACTS-8). | CANON-29 ("derived from all facts of the key"); K4 ("Convert or delete the facts of the key"). The last fact of a key goes by `facts delete`, by a conversion that removes every fact of the key, by `prune`, by the removal of a root or by a retirement. Prevents a key that keeps a wrong type after the user deleted its facts, so that a corrected import is refused. |
+| FACTS-10 | Import-facts shall store a value that is written as a JSON string without a hint as follows: for a text key, as text, as the tool wrote it; for a number key, as a number, where the text is a number (CORE-19) and the interpretation loses no information (CORE-21); for a time key, as a time, where the text is a time (CORE-15); for a new key, as text, as the tool wrote it. Import-facts shall not store the value for a number key where the text is no number or the interpretation loses information. Import-facts shall not store the value for a time key where the text is no time. | G3, G4; CANON-26, CORE-15, CORE-19, CORE-21; the user documentation ("The Key Decides"; "a new key whose first value is a date string with no hint holds text"). The key decides what a text means. Canon derives no type from the form of a text. Prevents a code such as `01234` from being stored as the number 1234, and a text that has the form of a date from making a new key a time key. |
+| FACTS-11 | Import-facts shall store a value that is written as a JSON number without a hint as follows: for a text key, as text in the spelling that the tool wrote, so that `1.10` stays `1.10`; for a number key and for a new key, as a number, where the number stored is exactly the number written (CORE-21). Import-facts shall not store such a value for a time key. Import-facts shall not store such a value for a number key or for a new key where the number stored would not be exactly the number written, such as `9007199254740993`. | G3; CORE-15 ("shall not interpret a number as seconds since the epoch"), CORE-19, CORE-21; FACTS-D3; the user documentation ("The Key Decides"). An import does not store a value that it cannot keep whole, and the conversion states the same value as lossy. Prevents a number from being stored as a moment that nobody wrote, a text key that holds another spelling than the tool wrote, and a number that is stored as another number than the tool wrote. |
+| FACTS-12 | Import-facts shall store a value that is written as `true` or `false` as follows: for a text key, as the text `true` or `false`; for a number key and for a new key, as the number 1 or 0. Import-facts shall not store such a value for a time key. | G4; the user documentation ("`1` or `0`, so a filter asks `Flag=1`"). Canon has no type for true and false. Prevents the loss of a classification that a tool writes as true or false. |
+| FACTS-13 | Import-facts shall store a value that is written as a JSON list or a JSON object without the fields of a hint as follows: for a text key and for a new key, as the text of the compact JSON form of the value. Import-facts shall not store such a value for a number key or a time key. | G3; the user documentation ("Text, as compact JSON"). Prevents the loss of a value that has several parts, such as a list of keywords. |
+| FACTS-14 | Import-facts shall store nothing for a value that is written as `null`. | G3; the user documentation ("`null`: Nothing stored"). FACTS-19 states how the summary counts these values. A tool that passes on the values that `worklist --emit` wrote sends `null` for a source that has no value. Prevents a fact without a value for a source that has none: `<key>?` would select that source. |
+| FACTS-15 | Where a value has a hint, import-facts shall interpret the field `value` by the hint. The hint `datetime` accepts a JSON string that is a time (CORE-15), and a whole JSON number from 1900 to 2100, which is that year: a time with no offset that is known to the year. With the hint `duration`, a JSON string in the form of a duration, such as `1:23:45` or `5:30`, and a JSON number of seconds are a number of seconds. With the hint `number`, a JSON number and a JSON string that is a number (CORE-19) are a number. For a number key and for a new key, import-facts shall not store a string with the hint `number` whose interpretation as a number loses information (CORE-21). A hint gives a new key its type: a time for `datetime`, a number for `duration` and for `number`. For a text key, import-facts shall store a value with the hint `number` as text in the spelling that the tool wrote. In every other case in which the type that the hint gives is not the type of the key, or the field `value` has no form that the hint accepts, import-facts shall not store the value. Import-facts shall not store a value whose hint has another word than `datetime`, `duration` and `number`. | G3, G4; CORE-14, CORE-15, CORE-19, CORE-21; the user documentation ("Type Hints": "A value wrapped in an object with `value` and `type`", and the table of the hints `datetime`, `duration` and `number`; on writing a processor, "Valid types: `datetime`, `duration`, `number`"; "A hinted value that does not fit its key is skipped"; text that would lose a leading or trailing zero as a number "is skipped"; the hint `number` gives "text in the spelling written for a text key"). The loss concerns a value that would be stored as a number, so a text key keeps `01234` as text. With the hint `datetime`, any JSON number outside the years 1900 to 2100 is no time. A tool states the type where the form of the value does not: without a hint, a date that is written as a string makes a new key a text key. Prevents a year that is written as a number from being taken as seconds since the epoch, a duration that a filter cannot compare as a number, and a hinted value that is stored in another type than the type of its key. |
+| FACTS-16 | When import-facts or `facts convert` stores a time that is written as text, the offset as written shall decide the kind of the time (CORE-14). A time that is written with an offset is an instant with that offset. `Z` and `+00:00` are such an offset. A time that is written with the offset `-00:00` is an instant without a recorded offset. A time that is written without an offset is a time with no offset. | G3, K4; CANON-27, CORE-14, CORE-15; the user documentation ("How Canon interprets a time"; `-00:00` where "Only the UTC instant is known"). `worklist --emit` writes an instant without a recorded offset with `-00:00`. Prevents a time without an offset from being stored as a UTC instant, which shows as another hour in the time zone of the user, and an emitted time that is stored as another time when a tool passes it on. |
+| FACTS-17 | Import-facts shall count each value that it does not store, by key and by cause, and shall store the other values of the same import line. For each key and each cause, import-facts shall state the number of values, one of the values, and what the user can do: what the tool can write instead, and, for a value that is text and is no value of the type of the key, the `canon facts convert` command for the key (EXPR-13). Where the user gives `--verbose`, import-facts shall list each value of each import line with its source. For each listed value it shall state whether the value was stored on the source or on the content, or the cause for which the value was not stored. | G3, K4; CANON-Q4, CANON-26; the user documentation ("Every skipped value is counted"; "`--verbose` lists each value"). A source whose value was not stored stays selected by a filter `NOT <key>?`. Prevents a pass that ends without an error while a part of the values is missing, and a user who learns of the missing values only from a filter that selects too little. |
+
+### `import-facts`: the run and its record
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-18 | When an import stops, the facts that import-facts committed before it stopped shall stay stored. If import-facts fails on one import line, then import-facts shall undo everything that it did for that import line, including the facts, the counts, and the type that the import line gave to a new key. | G3; CANON-Q3; the user documentation ("Records are written in batches, and facts already written stay if the import stops"). Prevents the loss of hours of work of a tool when the import ends abnormally, and an import line of which a part is stored. |
+| FACTS-19 | The summary of import-facts shall state the number of import lines that it read, the number of facts that it stored, the number of values that it did not store for each cause (FACTS-17), the number of `null` values (FACTS-14), and the number of import lines for which it stored nothing, for each reason (FACTS-5 to FACTS-7). | CANON-14, CANON-Q4; G3; the user documentation (the summary lines "Read 4 records: imported 4 facts; skipped 3 values: …" and "skipped 2 records: 2 on suspended roots"). Prevents a summary from which the user cannot tell whether every file that the tool read has its facts. |
+| FACTS-20 | The scope of the decision of import-facts shall give each root on which the run stored a fact or took a content hash for a source. Where import-facts stored nothing for the sources on a root because the root is suspended (FACTS-7), the scope shall not give that root. Import-facts shall record its decision also where it stored nothing (CANON-7). | CANON-7, CANON-8; O3, G3; FACTS-7; register: Suspension ("Nothing is done on a suspended root"). An import has no plan, so the last sentence of CANON-7 does not apply to it. Import-facts does nothing on a suspended root, so the decision does not give that root as a place of the import. Prevents an import that the trail of the enriched directory does not show, a decision whose scope gives a suspended root on which the import did nothing, and a run of which the trail holds no record because every import line was left out. |
+| FACTS-21 | If import-facts cannot read the input further, or cannot commit a batch, then import-facts shall end the run, and shall set a terminal status other than `completed` on the decision. The decision shall then hold the counts of FACTS-19 up to that point, the scope of FACTS-20 for the batches that were committed, and the error. | CANON-12, CANON-14; O3; FACTS-18. The facts of the committed batches stay. Prevents a decision without a scope, which the trail of the enriched directory does not show, for a run that changed facts there. |
+
+### `canon facts`: the selection and the list of keys
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-22 | `canon facts` shall take as its selection every present source that is at or under the scope and matches every filter. A source on a suspended root is not in the selection (register: Suspension). `canon facts` shall leave each excluded source out of the selection, unless the user gives `--include excluded`. A source is excluded where it has a source-level exclusion or its object has an object-level exclusion. `canon facts` shall leave each source on an archive root out of the selection, unless the user gives `--include archived`. While the scope is at or under an archive root, `canon facts` shall take the sources on archive roots into the selection, also where the user does not give `--include archived` (LS-4). | D1, D2, K5; register: Selection ("what you act on is what you saw"); EXPR-26, CANON-20; LS-1 to LS-4; FACTS-52; the user documentation (query commands "show sources from active source roots, hiding excluded and archived sources"). `ls` and `facts delete` take the sources on archive roots in at a scope in an archive root. Prevents a report that counts other sources than `ls` lists and an effectful command acts on, for the same scope and the same filters. |
+| FACTS-23 | `canon facts` shall state the number of sources of the selection. Where `canon facts` left excluded sources out by default, it shall state their number. | D1; CANON-Q4; the user documentation ("`facts`: Skips excluded, shows count"). Every share of a report is a share of the selection. Prevents the user from taking the shares as shares of everything at the scope while dismissed content was left out. |
+| FACTS-24 | When the user gives no `--key`, `canon facts` shall list the keys. The list shall hold every content fact for which at least one source of the selection has a value. The list shall hold the source facts. Without `--all`, `canon facts` shall leave out the source facts `source.root`, `source.id`, `source.device` and `source.inode`, and shall state their number. The list shall mark a source fact and a built-in key as such. | D2 ("The user has the keys and values needed to write filters"); CANON-Q4; the user documentation (the sample of the list; "(4 source facts hidden, use --all to show)"). Prevents a key that the sources of the selection have and that the user does not learn of. |
+| FACTS-25 | For each key of the list, `canon facts` shall state the type of the key, the count, and the share of the selection that the count is. The count is the number of sources of the selection for which `<key>?` is true. | D2; CANON-25, EXPR-21; the user documentation ("Count is the number of sources in scope that `<key>?` selects"). EXPR-21 states the form in which the list prints a key. Prevents a count of stored facts, which differs from the number of sources where one fact on content is the value of several sources. |
+| FACTS-26 | The type that the list states for a key shall be the type of the key (CANON-29). It is the same for every scope, every filter and every value of `--include`. For a key of mixed type, `canon facts` shall state `mixed` as the type. Under the list, `canon facts` shall give each key of mixed type with the types that its facts hold and with the `canon facts convert` command for the key (EXPR-13). | D2, K4; CANON-29, EXPR-10; the user documentation ("A key's type is determined from all of its facts, on every root, so it is the same whatever the scope"). A filter is type checked against the type of the key, not against the facts in the scope. Prevents a list that shows one type for a key that a filter then refuses as of mixed type. |
+
+### `canon facts`: the values of a key
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-27 | `--key` takes one report key. `--group-by` takes one report key or a list of report keys that are separated by commas, and the user can give `--group-by` more than once. In both, `canon facts` shall accept the name of a key that holds a space without quotes around the name. A name given to `--group-by` that holds a `,` needs quotes. | D2; EXPR-1, EXPR-7, EXPR-21; the user documentation ("A key name with a space needs no quotes here"; "`--key` and `--group-by` take a key alias"). The specification of `expr` states which keys, accessors and modifiers a report key accepts. A comma separates the report keys of `--group-by`. Prevents the refusal of a name with a space that the user quoted for the shell only, and a name with a comma that is taken as two keys without notice. |
+| FACTS-28 | When the user gives `--key`, `canon facts` shall count the sources of the selection by their value for the report key (CANON-25). Each source of the selection is counted in exactly one row. Sources whose values have the same printed form (EXPR-21, EXPR-22) are counted in one row. Sources that have no value for the report key are counted in the row `(no value)`. `canon facts` shall state for each row its count and the share of the selection that the count is, and shall state in the heading the report key and the type of its values. | D2, D1; CANON-25, CANON-27, EXPR-21, EXPR-22; the user documentation ("`--key` counts the sources in scope by their value for the key"; "times that show the same are one row"). Prevents rows that sum to another number than the selection, and two rows that the user cannot tell apart. |
+| FACTS-29 | Where the report key is `source.mtime` or `mtime` without a modifier, `canon facts` shall count by `\|year`. Where the report key is `source.size` or `size` without a modifier, `canon facts` shall count by `\|bucket`. The heading shall state the report key with that modifier. Where the user gives a modifier, `canon facts` shall count by the report key as given. These rules hold for `--key` and for each report key of `--group-by`. | D2; EXPR-1, EXPR-22; the user documentation ("`--key source.mtime` counts by year and `--key source.size` by range"; "Write a modifier to count otherwise"). Nearly every source has a modification time and a size of its own, so the unmodified values give one row per source. The heading states the modifier, so that the heading and a row together are a filter (FACTS-30). Prevents a row `1M-to-10M` under the heading `source.size`, whose `<heading>=<row>` Canon refuses. |
+| FACTS-30 | For each row, except a row of FACTS-31 and a row of a key of mixed type (FACTS-35), `canon facts` shall give a row filter that selects exactly the sources that the row counted. Where `<heading>=<row>` is that filter, the heading and the row give it. For the row `(no value)`, `canon facts` shall state the row filter `NOT <report key>?` under the table. Where `<heading>=<row>` selects sources that the row did not count, `canon facts` shall mark the row, and shall state under the table the row filter of the marked rows. A row of a time is such a row where the selection holds a time that is known more precisely and lies in the period of the row. Each line under a table has the form `<what is on the row>: <filter>`. | D2 ("the keys and values needed to write filters"); CANON-26, CORE-16, EXPR-21, EXPR-Q1; register: Selection; the user documentation ("`<header>=<row>` selects exactly the sources the row counted"; "A row marked `+` is a coarse time beside finer values in its period"). The user enters a row as a filter of an effectful command. Prevents an exclusion or a manifest that takes more sources, or fewer, than the row showed. |
+| FACTS-31 | Where the expression language has no filter that selects exactly the sources of a row, `canon facts` shall mark the row, shall state under the table the nearest filter, and shall state that this filter selects more than the row counted. Such a row is a row of a value that holds a character that the terminal cannot show, and a row of a time outside the years 0000 to 9999. The nearest filter selects every source that the row counted. | D2; CANON-26, CANON-Q4, EXPR-21 (which excepts both cases); CORE-15. Prevents a row that offers no filter at all, and a filter that selects more than its row without a statement. |
+| FACTS-32 | `canon facts` shall decide the marks of FACTS-30 and FACTS-31 over all rows of the report, before `--limit` leaves rows out. | D2; FACTS-30, FACTS-33. Prevents a row without a mark whose `<heading>=<row>` selects the sources of rows that `--limit` left out. |
+| FACTS-33 | `canon facts` shall print at most the number of rows of values that `--limit` gives. The default is 50. `--limit 0` sets no limit. `--limit` shall leave the row `(no value)` in the report. Where `--limit` leaves rows out, `canon facts` shall state their number on the standard error stream. | D2; CANON-Q4; the user documentation ("Unlimited results (default is 50)"; "`--limit` never hides `(no value)`; when it hides rows, stderr says how many"). A key such as the content hash has one value per source. Prevents a report that reads as complete while values are left out, and the loss of the row that shows how many sources lack the fact. |
+| FACTS-34 | `canon facts` shall print each key and each value in full. Where a key or a value holds a control character, `canon facts` shall show the picture of that character in the heading and in the lines under the table. | D2; CANON-26. A column is as wide as its widest text on the terminal, so that nothing is cut. A shortened value that the user enters is another value. Prevents a row that the user cannot enter, and a control character that changes what the terminal shows. |
+| FACTS-35 | While the key of `--key` is of mixed type, `canon facts` shall report its values, and shall state for each row the type of the value. | K4, D2; EXPR-10, which refuses a key of mixed type where a text compares, modifies or places its value, and not in a report; the user documentation (`facts convert` gives `canon facts --key <key> --global --limit 0` "to see the values"). The user sees which values have which type before a conversion. Prevents a key of mixed type whose values no command shows. |
+
+### `canon facts`: grouped reports
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-36 | When the user gives `--key` together with `--by-root` or `--group-by`, `canon facts` shall state for each value of the report key its count and the share of the selection that the count is. Below each value it shall print one row for each combination of the parts that occurs among the sources of that value. The parts are the root, where the user gives `--by-root`, and the value of each grouping key. Each of these rows states its count and the share of the count of the value. The values of the grouping keys stand on a row in the order in which the user gave the grouping keys. A source that has no value for a grouping key is counted in a row that states `(no value)` for that part. When the user gives `--by-root` without `--key`, `canon facts` shall state the number of sources of the selection for each root. | D2; the user documentation ("Grouped output"; "which roots have matching content?"). The user sees which root, or which year, holds the sources of a value. Prevents a second run per root or per year to learn where a value comes from. |
+| FACTS-37 | For each form of row of a grouped report, `canon facts` shall state under the report the row filter (FACTS-30), as a conjunction of one comparison per part. A row of `--by-root` gives the root as `id:<N>` with the path of the root. The row filter of that part is `root_id=<N>`, and `canon facts` shall state it. For a part that states `(no value)`, the row filter holds `NOT <report key>?` for that part. Where the user gives `source.root` as a report key, `canon facts` shall print the values of that key as it does for any other report key. | D2; FACTS-30; EXPR-1 (`id` is the id of a source, `root_id` the id of a root); the user documentation ("Each indented row: source.ext=<value> AND root_id=<N>"; the line that gives `root_id=<N>` for `id:<N>`). Prevents the user from entering `id=<N>` for a root, which selects one source or none. |
+
+### `facts convert` and `facts delete`: the key
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-38 | The key of `facts convert` and of `facts delete` is a content fact. A name that starts neither with `content.` nor with `source.` is the content fact of that name: `canon facts delete size` deletes the facts of `content.size`. A key in the form in which Canon prints it (EXPR-21) is that key. | K4; register: Source fact ("never imported, never deleted on its own"); EXPR-21; the user documentation ("a name with no prefix is a `content.` key"). Only a content fact has stored facts. Prevents a command that the user gives for a key of the report and that acts on another key. |
+| FACTS-39 | If the key that the user gives to `facts convert` or to `facts delete` is the content hash, then the command shall refuse, before it prints a preview and before it changes anything, and shall state why. | K4; register: Content fact ("the content hash Canon records when it hashes"), Object; EXPR-28. The content hash is the identity of the content (register: Object), and `hashed?` and `hash?` agree only while it stays. Prevents a source whose content is identified and that has no value for `hash`, and a content hash of another type than text. |
+
+### `facts convert`
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-40 | `facts convert` shall take no path and no filter. It shall act on every fact of the key: stored on a source or on content; on every root, suspended roots included; of excluded sources; of sources that are recorded as deleted; and of content that no present source holds. | K4; CANON-29; register: Suspension ("What belongs to no place, such as a fact key's type, changes on suspended roots as everywhere"); the user documentation ("it converts every fact of the key, on every root, suspended roots included"). The type of a key is derived from all its facts. Prevents a conversion after which a fact outside the scope keeps the old type, so that the key is of mixed type and every filter on it is refused. |
+| FACTS-41 | When the user gives no `--to`, `facts convert` shall change nothing and shall state: the type of the key; for each type that the facts of the key hold, the number of facts, the number of sources whose value they are, and the most frequent values; and for each type that the key can be converted to, the number of facts in each class (FACTS-43). | K4; CANON-25; the user documentation ("What a Key Holds"). The user decides between a conversion, a deletion and a corrected tool from what the key holds. Prevents a conversion that the user starts without knowing how many values it removes. |
+| FACTS-42 | `facts convert` shall accept as `--to` the types `text`, `number` and `time`. If a type that the facts of the key hold has no conversion to the given type (CORE-20), then `facts convert` shall refuse. | K4; CORE-20; FACTS-43. A fact that already has the given type is unchanged. A key of mixed type that holds numbers cannot become a time key. Prevents a conversion that removes every fact of a type for which no conversion exists, without that being what the user asked for. |
+| FACTS-43 | `facts convert --to` shall put each fact of the key in exactly one class. A fact is unchanged where the conversion gives the same value, in the same or in another spelling. A fact is lossy where the conversion gives a value and loses information (CORE-21). A fact is removed where the conversion gives no value. | K4; CORE-20, CORE-21; the user documentation ("Every fact falls in one class"). Prevents a fact that the preview does not count and the conversion changes. |
+| FACTS-44 | Without `--yes`, `facts convert --to` shall print a preview. The preview shall state the number of facts in each class. For the unchanged facts whose spelling changes, it shall give an example of the change. For the lossy and the removed facts it shall state each value with the reason, the number of facts and the number of sources whose value they are. The preview shall state what the conversion changes besides the facts: that an import stores the lossy and the removed values as the tool wrote them only after a conversion back, how a later import interprets a value for the key, the aliases that use the key, and that a manifest whose pattern uses the key places files by the new values at its next `apply`. The preview shall state the command that converts, with the `--allow` values that it needs (FACTS-48). | K4; CANON-C10, CORE-23; A5, R1; the user documentation ("The Preview"). A conversion changes what a filter selects and where a pattern places files. Prevents a conversion whose cost the user learns after the fact. |
+| FACTS-45 | The output without `--to` shall state how many facts of the key the index holds and of how many sources they are the value. The preview and the summary of a conversion shall state how many facts of the key do not have the given type and of how many sources these facts are the value. Where some of the sources that these statements count are not counted by `canon facts --global`, the output without `--to`, the preview and the summary shall state their number and the cause, among them the number on suspended roots. For a lossy or a removed value that is the value of sources on a suspended root, the preview shall state the root with its path and its id. | K4, L4; register: Suspension ("its losses are stated like any other"; "counts it where leaving it out would mislead"); CANON-Q4, CANON-14; FACTS-42; the user documentation (the preview and the summary of a conversion of the text facts of a key to time: "5 text facts, the value of 5 sources — 1 of them not counted by `canon facts --global`: 1 on a suspended root"). The user checks a key with `canon facts`, which leaves out suspended roots, excluded sources and archive roots. A fact that already has the given type keeps its value and its type, so the conversion changes or removes only the other facts. Prevents a conversion that changes or removes values that no report showed, without a statement. |
+| FACTS-46 | When the user gives `--list` with `--to`, `facts convert` shall print one line for each lossy or removed fact and each source whose value the fact is, except an empty file (FACTS-47). Each line holds fields that a tab separates. The fields give at least the class, the stored value, the path of the source, and the word `suspended` where the source is on a suspended root. With `-0` or `--null`, a null character shall separate the fields and shall end each line. The list is a bare stream of data in the sense of CANON-21. | K4, A3; CANON-21; the user documentation ("One line per lost or removed fact and source, tab-separated"). The list is the only place that gives each file whose value a conversion loses or removes, and the conversion keeps no copy of it. Prevents a loss that the user cannot trace to its files before the conversion. |
+| FACTS-47 | Where a fact of the key is stored on the content of empty files, `facts convert` shall state the empty files on a line of their own, as empty files with their number, in the output without `--to`, in the preview and in the summary. Where such a fact is lossy or removed, `facts convert` shall state the empty files in the same way in `--list`, and shall print no line of FACTS-46 for an empty file. `facts convert` shall not count the empty files in a number of sources whose value a fact is. | CANON-23; register: Contentless ("Surfaces say the plain referent — empty files"). Every empty file maps to the one object of empty content, so one fact is the value of every empty file. Prevents a statement that many empty files are copies of one content. |
+| FACTS-48 | When the user gives `--yes` with `--to`, `facts convert` shall convert only where `--allow loss=N` gives the number of lossy facts and `--allow removal=N` gives the number of removed facts. A number that is not given counts as 0. `facts convert` shall compare the two numbers with the facts as they are in the transaction that converts. If a number differs, then `facts convert` shall refuse, shall change nothing, shall record no decision, and shall state the numbers as they are. | K4; CANON-20, CANON-Q3; AD-2; the user documentation ("Give each lossy and removed count as the preview shows it"). An import by another process can change the facts of the key between the preview and the conversion. Prevents a conversion that loses or removes more values than the user accepted. |
+| FACTS-49 | When `facts convert` converts, it shall give each unchanged fact and each lossy fact the given type with the converted value, and shall delete each removed fact. It shall convert every fact of the key and record the decision, or change nothing and record nothing. | K4; CANON-29, CANON-Q3; AD-2; the user documentation ("`--yes` converts, all or nothing"). Prevents a key that a failed conversion leaves of mixed type. |
+| FACTS-50 | A conversion to text shall give a time the text that `worklist --emit` writes for that time. | K4; CORE-19 (which gives the form of a number), CORE-21; the user documentation ("a number in its shortest spelling, a time in the spelling `worklist --emit` writes"). That text keeps the offset and the precision of the time. Prevents a conversion to text and back that changes a value (FACTS-Q5). |
+| FACTS-51 | The decision of a conversion shall record the key and the number of facts of the key that the index holds after the conversion. It has global scope. It takes the reason that the user gives with `--reason`. Its summary shall state the key, the given type, the number of facts in each class, and the lossy and the removed values with their numbers of facts. After a conversion, `facts convert` shall state the type that the key has after the conversion, and shall give the `canon trail show` command for the decision. | K4, R4, O3; CANON-7, CANON-8, CANON-9, CANON-14; FACTS-9; the user documentation (the summary "content.DateTimeOriginal → time: 3 unchanged, 2 removed", with the lines "whole index: …" and "removed: "0000:00:00 00:00:00" ×2 facts" under it; after the summary, "content.DateTimeOriginal is of type time." and "`canon trail show 5` to read this conversion later"). A conversion writes no receipt, and the list of FACTS-46 is not kept. A key that a conversion leaves without facts has no type (FACTS-9). Prevents a conversion of which nothing records which values it removed. |
+
+### `facts delete`
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-52 | `facts delete` shall take as its selection the sources that `canon ls` lists for the same scope and the same filters where the user gives `ls` no `--include` (LS-1 to LS-4). | K4; register: Selection; EXPR-26; the user documentation ("Matching sources: the ones `canon ls` lists at the same scope. Excluded sources are not among them. Archive copies are among them only when the scope is inside an archive root"). Prevents a deletion for sources that the listing of the same scope did not show. |
+| FACTS-53 | `facts delete` shall require `--on`. With `--on source`, `facts delete` deletes the facts of the key that are stored on the sources of the selection. With `--on object`, `facts delete` deletes the facts of the key that are stored on the content of the sources of the selection. If the user gives no `--on`, then `facts delete` shall refuse. | K4; register: Fact ("Say "stored on the source" or "stored on the content" for where one is"); the user documentation ("`--on` (required)"). A fact stored on content is the value of every copy of the content, so its deletion reaches further than the selection. Prevents a deletion whose reach the user did not choose. |
+| FACTS-54 | With `--on object`, `facts delete` shall state, in the preview and when it deletes, the number of facts, the number of objects, and the number of present sources that hold these objects on every root. It shall state how many of these sources are on source roots, how many on archive roots, and how many of them on suspended roots. | K4, L4, K5; register: Suspension (content "can be acted on there, and the act applies to its copies on suspended roots too"; "counts it where leaving it out would mislead"); CANON-Q4; the user documentation ("A fact stored on the content is deleted for every copy of it, archive copies and copies on suspended roots included"). Prevents a deletion that changes the value of sources in the archive and on suspended roots while the preview shows the sources of the scope only. |
+| FACTS-55 | Where the user gives `--value-type`, `facts delete` shall delete only the facts of the key that have that type. `--value-type` accepts `text`, `number` and `time`. If the user gives `--value-type duration`, then `facts delete` shall refuse, before it prints a preview and before it changes anything, and shall state that a duration is stored as a number. | K4; FACTS-15; the user documentation ("delete only the facts of that type"). The facts of one type of a key of mixed type can be deleted alone. Prevents a user who imported durations from concluding that the key holds none. |
+| FACTS-56 | Without `--yes`, `facts delete` shall print a preview. Where the selection has no fact of the key in the place that `--on` gives and has facts of the key in the other place, the preview shall state their number and the `--on` value for them. | K4; CANON-C10, CORE-23; the user documentation ("No content.Make facts on matching sources; 2 on objects (--on object)"). The user does not know in which place an import stored a fact. Prevents the conclusion that the key has no facts at the scope. |
+| FACTS-57 | If a place that the user gives to `facts delete` is on a suspended root, then `facts delete` shall make the refusal of the register (Suspension) before it prints a preview, also without `--yes`. | L4; register: Suspension; the user documentation ("Rejected by name before any plan or confirmation, so `--yes` and `--dry-run` state it too"). Prevents a preview for a place at which the deletion is refused. |
+| FACTS-58 | The decision of `facts delete` shall record the key and the number of facts of the key that the index holds after the deletion. Its summary shall state what the preview stated: the key, the number of facts, and for `--on object` the numbers of FACTS-54. The preview and the summary shall give the key in the form of EXPR-21. If a failure stops `facts delete` after it recorded the decision, then `facts delete` shall set the status `interrupted`. | K4, O3; CANON-7, CANON-9, CANON-12, CANON-14, CANON-26, EXPR-21; FACTS-9. A deletion for a selection leaves the facts of the key outside the selection, and they keep the type of the key. Prevents a record that does not show how far the deletion reached, and a user who expects a key without a type while facts remain. |
+
+### `prune`
+
+| Id | Requirement | Derived from |
+|---|---|---|
+| FACTS-59 | With `--stale-facts`, `prune` shall delete each fact that is stored on a source and was recorded for an earlier revision of that source. | The user documentation ("stored on a source whose file changed since the fact was recorded"); FACTS-5. A fact that a tool computed from an earlier state of a file is not a fact about the file as it is. Prevents a filter that selects a changed file by a value of its earlier content, after the user ran the prune. |
+| FACTS-60 | With `--orphaned-objects`, `prune` shall delete each object that no present source maps to and that is not excluded, together with the facts that are stored on that object and with the sources that are recorded as deleted and map to that object. | The user documentation ("content entries with no remaining present sources … pruning deletes them along with their facts and their non-present sources"); EXCLUDE-2 (an object-level exclusion holds for "a source of that content that a later scan indexes"). Prevents the loss of the exclusion of content that has no present source now and that a later scan finds again, and an index that grows with the content of files that no longer exist. |
+| FACTS-61 | With `--excluded-facts`, `prune` shall delete the facts that are stored on excluded sources and the facts that are stored on excluded content. With `--excluded-facts=source`, `prune` shall delete only the facts that are stored on excluded sources. With `--excluded-facts=object`, `prune` shall delete only the facts that are stored on excluded content. `prune --excluded-facts` shall not delete the content hash of an object. | The user documentation (`--excluded-facts`, `=source`, `=object`); register: Exclusion ("released from attention"); EXPR-28. The content hash is the identity of the content, and the filter `hash?` reads it. Prevents an excluded source whose content is identified and that has no value for `hash`. |
+| FACTS-62 | `prune --stale-facts` and `prune --excluded-facts` shall leave every fact that is stored on a present source on a suspended root, and every fact that is stored on content which only present sources on suspended roots hold. They shall delete the facts that are stored on a source that is recorded as deleted on a root that is not suspended. They shall delete the facts on content that a present source on a root that is not suspended holds, and on content that no present source holds. This requirement states no rule of its own for a fact that is stored on a source that is recorded as deleted on a suspended root: the register (Suspension) holds for such a fact. | L4; register: Suspension ("Nothing is done on a suspended root"; "only content found on suspended roots alone is out of reach"; "A deleted file contains nothing"); the user documentation ("`prune`: Skips suspended roots"). `prune --orphaned-objects` concerns only sources that are recorded as deleted and content that no present source holds, so this requirement adds nothing for it. Prevents a prune over the whole index from deleting facts on a root that the user took out of reach. |
+| FACTS-63 | Without `--yes`, `prune` shall print a preview that states the number of facts or of objects that the run would delete. With `--yes`, `prune` shall delete them and record a decision with global scope. | CANON-7, CANON-8, CANON-C10, CORE-23; O3; the user documentation ("are dry-run by default; use `--yes` to execute"; `prune` records "Data cleanup"). Prevents a deletion over the whole index whose size the user did not see. |
+
+## Quality requirements (ISO/IEC 25010:2023)
+
+| Id | Characteristic – sub-characteristic | Requirement | Fit criterion | Refined by |
+|---|---|---|---|---|
+| FACTS-Q1 | Functional suitability – Functional correctness | Invariant: after a run of `import-facts` and after a conversion, the facts of each key that the run wrote shall hold one type. No command of facts other than these two adds a type to the facts of a key. | From an index in which no key is of mixed type, no sequence of imports, conversions, deletions and prunes gives a key of mixed type, also where roots are suspended, unsuspended, scanned or removed in between. After a conversion of a key of mixed type, the facts of the key hold one type. After the last fact of a key is gone, the next import gives the key its type as it does for a new key. | FACTS-8, FACTS-9, FACTS-40, FACTS-49; CANON-29 |
+| FACTS-Q2 | Isolation (CANON-Q3) | While several Canon processes run concurrently, among them imports and a conversion of one key, each import and each conversion shall decide the type of the key and write its facts in one write transaction. | After an import and a conversion of one key ran concurrently, the key is not of mixed type, each import line is stored whole or not at all, and each stored fact has the type that the key had when the transaction of the fact was committed. | FACTS-8, FACTS-18, FACTS-48, FACTS-49 |
+| FACTS-Q3 | Reliability – Recoverability | When `import-facts` terminates abnormally, the facts of every committed batch shall be durable, and no import line shall be stored in part. | After a kill at any point, a second run with the same input ends with the same facts as one complete run, without manual repair. | FACTS-4, FACTS-18 |
+| FACTS-Q4 | Compatibility – Co-existence | `import-facts` shall hold no write transaction while it waits for input. | While a tool sends no import line, another Canon process commits a write to the index without waiting for the tool. | FACTS-18 |
+| FACTS-Q5 | Functional suitability – Functional correctness | Invariant (round trip of a conversion): a conversion and the conversion back shall give each fact that the first conversion left unchanged the value that it had, in the same or in another spelling. | For a text key that is converted to numbers or to times and back to text, each unchanged fact has a text that is interpreted as the same number or the same time. For a number key or a time key that is converted to text and back, each fact has the same value. For a time, the same value has the same kind, the same offset and the same precision (CORE-14). | FACTS-16, FACTS-43, FACTS-50; CORE-19, CORE-21 |
+| FACTS-Q6 | Functional suitability – Functional correctness | Invariant (round trip of a row): the row filter of a row of `canon facts` shall select exactly the sources that the row counted. | For every scope, every filter, every value of `--include` and every report key that is not of mixed type, `canon facts` with the same arguments and the row filter as a further filter states the count of the row as the number of sources of its selection, in the time zone in which the report was printed. This holds for a row of the list of keys with the filter `<key>?`, for a row of values, for the row `(no value)`, for a marked row with the filter under the table, and for a row of a grouped report. For a row of FACTS-31, the number is at least the count of the row. This holds for a selection of any size (CANON-C11). | FACTS-25, FACTS-28 to FACTS-32, FACTS-37; EXPR-Q1 |
+
+FACTS-Q6 rests on the context of use. The user reads a row of the report and gives its filter
+to `exclude set` or to `cluster generate`. A filter that selects more than the row showed
+dismisses or archives sources that the user did not see.
+
+## Constraints
+
+| Id | Constraint | Derived from |
+|---|---|---|
+| FACTS-C1 | Frame condition: no command of facts shall create, change or delete a file in a root. The commands of facts change the index only. | The user documentation ("change data in the database (never on disk)"); CANON-9 (a command that changes only notes or facts writes no receipt). |
+
+## Known limitations (accepted risks)
+
+- Import-facts reads the index and not the disk. A file that changed after the last scan keeps
+  its revision until the next scan, so FACTS-5 does not detect that change. Import-facts then
+  stores a fact that the tool computed from the new content, for a source whose content hash in
+  the index is the earlier one.
+- A fact that is stored on a source whose file changed stays the value of the source until
+  `prune --stale-facts` deletes it (CANON-25, FACTS-59).
+- A new key whose first value is a date that is written as a string without a hint is a text
+  key (FACTS-10). A time modifier still interprets its values as times (the specification of
+  `expr`).
+- A fact that is imported for one empty file is stored on the one object of empty content where
+  the file has a content hash. It is then the value of every empty file, as a fact is the value
+  of every copy of any content (CANON-25).
+- FACTS-6 and FACTS-7 look at the root of the source that the import line gives. A fact that
+  import-facts stores on the content of that source is the value of every copy of the content,
+  also of a copy on an archive root or on a suspended root (CANON-25; register: Suspension).
+- `facts delete` reaches the facts of its selection only. The facts of sources that are
+  recorded as deleted, and of content that only excluded sources hold, stay. They keep the type
+  of the key (FACTS-9). A conversion reaches them (FACTS-40).
+- A lossy or a removed value comes back only by a new import. For a source that is recorded as
+  deleted, no tool can read the file again.
+- A conversion is kept in the index only. After a loss of the index, a new import gives each
+  key the type that the tool writes.
+- The list of `facts convert --list` is not kept after the conversion. The decision keeps the
+  summary (FACTS-51).
+- `prune` states nothing about the facts that it leaves on suspended roots (FACTS-62).
+- `prune --orphaned-objects` removes sources that are recorded as deleted from the index. The
+  user documentation says that these entries "can serve as a historical record".
+- The rows of a report cannot be sorted, and the user does not easily find how to see the
+  values of several keys for one source (the gaps of D2 on the map).
+- `canon facts` leaves the sources on archive roots out by default without a notice (the gap of
+  K5 on the map).
+
+## Interfaces
+
+- Commands: `canon import-facts`, `canon facts`, `canon facts convert`, `canon facts delete`
+  and `canon prune`.
+- `canon import-facts` takes `--allow archived` and `--verbose`. `--allow` accepts `archived`
+  only (FACTS-6).
+- `canon facts [<path>…]` takes `--where`, `--include`, `--global`, `--key`, `--group-by`,
+  `--by-root`, `--all` and `--limit`. `--include` accepts `excluded`, `archived` and `all`.
+  `all` stands for both.
+- `canon facts convert <key>` takes `--to`, `--list`, `-0` or `--null`, `--allow loss=N`,
+  `--allow removal=N`, `--yes` and `--reason`.
+- `canon facts delete <key> [<path>…]` takes `--on`, `--value-type`, `--where` and `--yes`.
+- `canon prune` takes `--stale-facts`, `--orphaned-objects`, `--excluded-facts` and `--yes`.
+- Input: the import lines on the standard input of `canon import-facts`. `canon worklist` of
+  the component `worklist` prints the entries from which a tool makes the import lines. The
+  specification of `worklist` states the fields of an entry and the form of an emitted value.
+- `canon facts` is a report command in the sense of CANON-21: it prints its scope on the
+  standard output.
+- The scope of `canon facts` and of `facts delete` follows CANON-1 to CANON-5, CORE-4 to CORE-6
+  and CORE-40. At a place on a suspended root, `canon facts` follows the register (Suspension)
+  and CANON-19. `import-facts`, `facts convert` and `prune` take no scope.
+- The specification of `expr` states the requirements on a filter, on a report key and on the
+  printed form of a key and of a value (EXPR-1 to EXPR-14, EXPR-21, EXPR-22). The lines under
+  the count of `facts delete` are requirements of `expr` (EXPR-23 to EXPR-25). Expr composes
+  the statement that a key is of mixed type, with its `canon facts convert` command (EXPR-D5).
+- The value of a key for a source is CANON-25. The interpretation of text as a number and as a
+  time, the directions of a conversion and the judgment of loss are requirements of `core`
+  (CORE-15, CORE-19 to CORE-21).
+- `canon facts` counts an empty file like any other file (CANON-24).
+- No command of facts writes a receipt (CANON-9). `import-facts`, `facts convert`, `facts
+  delete` and `prune` each record a decision (CANON-7).
+- The user documentation gives the format of an import line, the hints and the reports with
+  examples: the pages on `import-facts`, on writing a processor, on `facts`, on `facts
+  convert`, on `facts delete` and on `prune`.
+- Facts depends on `core` and `expr`. No other component depends on facts.
+
+## Architecture decisions
+
+| Id | Decision | Rationale |
+|---|---|---|
+| FACTS-D1 | Facts relies on the rule that the type of a key is read from the facts of the key (CANON-29), through the definition of those facts that `core` holds (FACTS-D2). Facts keeps no record of the type of a key apart from its facts. | CANON-29, CANON-C7, CANON-C8. A separate record of the type is a second copy. Every import, deletion, prune, removal of a root and retirement would have to keep it in agreement with the facts. It would keep a type after the last fact of the key is gone, which FACTS-9 forbids. |
+| FACTS-D2 | The type check of an import, the conversion and the type check of `expr` read the type of a key from one set of facts, which `core` defines (CANON-C7). The conversion writes exactly that set. | A refusal for a key of mixed type gives the conversion as its remedy (EXPR-10). The remedy ends the refusal only where it writes every fact that the type check read. A second definition of the facts of a key comes to differ from the first. |
+| FACTS-D3 | Import-facts and the conversion use the interpretation of text as a number and as a time, the directions of a conversion and the judgment of loss that `core` holds (CORE-15, CORE-19 to CORE-21). Facts holds no interpretation of its own. | CANON-C8, CANON-26. `expr` needs the same interpretation for an entered value and cannot depend on facts. With one judgment, a value that an import leaves out as lossy (FACTS-10, FACTS-15) is a value that the conversion states as lossy (FACTS-43, FACTS-48). |
+| FACTS-D4 | Import-facts writes in batches. Each batch is one write transaction. Import-facts takes the write lock before it reads the types of the keys of the batch. Each import line is a unit inside that transaction that is undone alone. A batch ends after a fixed number of import lines, or a fixed time after its first import line. The input is read outside the transaction. This deviates from AD-2, which gives one transaction to an operation that changes only the database. The decision of the run is therefore recorded in two steps, `started` and a terminal status (FACTS-21). | FACTS-Q2, FACTS-Q3, FACTS-Q4. An import runs for hours. One transaction over the run would hold the write lock while a slow tool sends nothing, and would block every other Canon process. An abnormal termination would then lose every fact of the run. With batches, an abnormal termination loses the uncommitted batch only. A conversion by another process cannot change the type of a key between the check of a value and its write. |
+| FACTS-D5 | A conversion is one write transaction. It takes the write lock first. Inside the transaction it computes the classes again, compares them with the `--allow` values, writes the facts and records the decision. | AD-2, FACTS-48, FACTS-49. A conversion changes only the database. A number that changed since the preview ends the conversion before it writes. A refusal or a failure rolls the decision back together with the facts. |
+| FACTS-D6 | `facts delete` records its decision outside the transaction of the deletion: the status `started` before the deletion, and a terminal status after it. This deviates from AD-2, which gives one transaction to an operation that changes only the database. | The deletion needs a temporary table of the selected sources (CANON-C11). The primitive of `core` that fills such a table opens a transaction of its own, and the type system keeps it out of an outer transaction. A primitive that could run inside another transaction would replace that check at build time by an error at run time, for every component. |
+| FACTS-D7 | A row of a report, with its value, its count, its mark and its row filter, is a typed result of the operations layer. The row filter comes from `expr` (EXPR-D6). The operations layer renders the heading and the lines under a table from the typed row filters of `expr`. Facts composes no filter of its own. This deviates from CANON-C9, which gives text that only the screen shows to the interface layer. | Register: Expression facility. The row filter is a result that a second reader takes: the verification of FACTS-Q6, and an interface that narrows a selection by a row. A filter that the interface layer composes as text for the terminal is a second copy of a rule of the language. |
+| FACTS-D8 | For `facts delete` and for each mode of `prune`, one condition selects the facts that the preview counts and the facts that the run deletes. | CANON-C10, CANON-C8. A preview that counts by a condition of its own states a number that the run does not delete. |
