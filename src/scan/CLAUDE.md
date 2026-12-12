@@ -78,7 +78,7 @@ Every requirement in this table has priority Must have.
 | SCAN-Q2 | Reliability – Fault tolerance | Fault isolation: a fault while scan processes one directory entry shall not affect the processing of any other entry. | With n faulty entries in a tree, every other entry that the walk can reach is classified and the skip count is n. | SCAN-6 |
 | SCAN-Q3 | Reliability – Recoverability | When scan terminates abnormally, the index shall be consistent and committed work shall be durable. Hashing shall be resumable. | After a kill at any point, the next scan completes without manual repair and hashes no source that already has a content hash. | — |
 | SCAN-Q4 | Isolation (ACID). ISO/IEC 25010 has no sub-characteristic for it. | While two or more Canon processes run concurrently, including two scans of one root, each index update shall be atomic and isolated. | The index after two concurrent scans of one root equals, apart from timestamps, the index after the same two scans run one after the other, in one of the two orders. | — |
-| SCAN-Q5 | Performance efficiency – Resource utilization | Incremental scan: scan shall compute the content hash of a file only when change detection reports a change, when the source has no content hash, or when `--verify` is given. | A rescan of an unchanged tree computes 0 content hashes. | SCAN-14, SCAN-15 |
+| SCAN-Q5 | Performance efficiency – Resource utilization | Incremental scan: scan shall compute the content hash of a file only when scan classifies the file as modified (SCAN-2), when the source has no content hash, or when `--verify` is given. | A rescan of an unchanged tree computes 0 content hashes. | SCAN-14, SCAN-15 |
 | SCAN-Q6 | Auditability. Not an ISO/IEC 25010 name; the nearest is Security – Non-repudiation. | Each run shall record its status, its counts when it completes, and a receipt for each deletion. | Every deletion that a run records is listed in exactly one receipt of that run. | SCAN-12, SCAN-19, SCAN-20 |
 
 ## Constraints
@@ -99,8 +99,8 @@ These requirements are not in force. The design shall not preclude them.
 
 ## Known limitations (accepted risks)
 
-- Change detection does not read the whole content of a file. A modification that it does not
-  show is detected only with `--verify`.
+- Scan classifies a file (SCAN-2) without reading the whole content of the file. A modification
+  that the classification does not show is detected only with `--verify`.
 - A file that is modified and moved between two scans is classified as indexed plus deleted.
 - Paths are compared case-sensitively.
 - A directory tree that is already a root, mounted at a different path and added again, becomes
